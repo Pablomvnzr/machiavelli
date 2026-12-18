@@ -1,0 +1,7 @@
+discord.py
+python-dotenv
+SQLAlchemy[asyncio]
+Alembic
+pytest
+tzdata
+aiosqlite
