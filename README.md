@@ -65,7 +65,9 @@ Crear un archivo `.env` local siguiendo los nombres de `.env.example`. Configura
 python -m machiavelli
 ```
 
-La aplicación Discord debe estar instalada con los scopes `bot` y `applications.commands`. El bot necesita Ver canal, Enviar mensajes, Insertar enlaces y Adjuntar archivos. No necesita Administrador ni intents privilegiados.
+La aplicación Discord debe estar instalada con los scopes `bot` y `applications.commands`. El bot necesita Ver canal, Enviar mensajes, Insertar enlaces y Adjuntar archivos. La implementación actual no requiere el permiso Administrador para el bot. Usa `discord.Intents.default()`, que no solicita Presence, Server Members ni Message Content.
+
+Configuración reportada como funcional en Auditore (19 de diciembre de 2026): el propietario activó **Presence Intent**, **Server Members Intent** y **Message Content Intent** en el Developer Portal y confirmó que los comandos comenzaron a funcionar. Esta observación no demuestra que esos intents fueran la causa del bloqueo: los tres siguen desactivados en el cliente Python. Se conserva la configuración del portal; no se amplían los intents solicitados por el código.
 
 La base se crea automáticamente en `data/machiavelli.db`; conservar ese archivo entre ejecuciones. Esta primera versión está pensada para **un único proceso del bot**.
 
