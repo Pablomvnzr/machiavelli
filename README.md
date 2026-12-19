@@ -24,7 +24,7 @@ Los comandos se registran globalmente para poder usarlos al instalar Machiavelli
 3. En el anuncio, **Participar** abre una selección privada de rol y clase opcional. **Confirmar participación** guarda la inscripción.
 4. **Rol** y **Clase (opcional)** permiten modificar la inscripción. La clase elegida para una guerra no cambia la clase main del perfil; si no se indica, se usa la main disponible.
 5. **No participar** registra la ausencia, libera el cupo y promueve al primer usuario en espera del mismo rol.
-6. **Ver lista** descarga el listado completo; los anuncios largos muestran un resumen.
+6. **Ver lista** muestra el listado completo en páginas privadas dentro de Discord; los anuncios largos muestran un resumen. Los confirmados, quienes esperan y quienes no participan aparecen como menciones `@usuario`, sin notificaciones. El nombre de Familia se mantiene en el perfil, pero no se muestra en estas listas.
 
 Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe volver a pulsar Participar.
 
@@ -33,7 +33,7 @@ Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe 
 `/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
-2. Indicar el número de jugadores requeridos (1–200).
+2. Indicar el número de jugadores requeridos (1–200) y, opcionalmente, la fecha y hora de cierre: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). Dejar vacío mantiene el cierre manual. El anuncio muestra la hora local de cada lector mediante las fechas de Discord.
 3. Configurar cupos para CALLER, MAIN BALL, DEFENSA, ARTILLEROS y BANDERA (0–200 cada uno).
 4. Revisar la vista previa y pulsar **Publicar anuncio**, o cancelar.
 
@@ -48,8 +48,10 @@ La suma de cupos debe coincidir con el total requerido. Un rol con cero cupos so
 - Los cupos se asignan por orden de inscripción en cada rol; el excedente queda en espera.
 - Cambiar de rol coloca al usuario al final de la cola del nuevo rol. Cambiar solo la clase no altera la prioridad.
 - El contador principal muestra **confirmados / requeridos**; la espera y las ausencias aparecen por separado.
-- Perfiles, guerras e inscripciones persisten en SQLite. Los botones de guerras abiertas se recuperan al reiniciar.
-- Si Discord impide actualizar un anuncio, la inscripción se conserva y la actualización se reintenta cada minuto.
+- Perfiles, guerras, fechas de cierre e inscripciones persisten en SQLite. Al reiniciar se cierran las guerras cuyo plazo venció y se recuperan los botones, incluido Ver lista para guerras cerradas. Las bases anteriores se actualizan sin borrar inscripciones.
+- Al cumplirse la fecha de cierre se bloquean nuevas inscripciones, cambios de rol/clase y bajas, incluso desde formularios abiertos previamente. El anuncio se actualiza en la siguiente comprobación (cada 10 segundos, sujeto a disponibilidad y límites de Discord). Si el bot está apagado, el cierre se refleja al volver a iniciarlo.
+- Las fechas pasadas, inválidas o ambiguas por cambio de horario se rechazan. También se vuelve a validar la fecha al publicar un borrador.
+- Si Discord impide actualizar un anuncio, la inscripción se conserva y la actualización se reintenta cada 10 segundos.
 
 ## Ejecutar localmente
 

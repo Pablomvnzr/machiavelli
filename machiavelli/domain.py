@@ -1,5 +1,8 @@
 import asyncio
 import json
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,6 +17,34 @@ CLASSES = ('Guerrero', 'Ranger', 'Hechicera', 'Gigante', 'Domadora', 'Musa',
            'Mystic', 'Lahn', 'Arquero', 'Dark Knight', 'Shai', 'Guardiana',
            'Hashashin', 'Nova', 'Sage', 'Corsair', 'Drakania', 'Wusa', 'Maegu',
            'Erudita', 'Dosa', 'Deadeye', 'Wukong', 'Serafín', 'Agent')
+
+
+
+def parse_deadline(value, now=None):
+    if not value.strip():
+        return None
+    try:
+        local = datetime.strptime(value.strip(), '%d/%m/%Y %H:%M')
+    except ValueError:
+        raise ValueError('Usa DD/MM/AAAA HH:MM para el cierre, en hora de Chile, o deja el campo vacío.') from None
+    zone = ZoneInfo('America/Santiago')
+    candidates = set()
+    for fold in (0, 1):
+        aware = local.replace(tzinfo=zone, fold=fold)
+        stamp = int(aware.timestamp())
+        if datetime.fromtimestamp(stamp, zone).replace(tzinfo=None) == local:
+            candidates.add(stamp)
+    if len(candidates) != 1:
+        raise ValueError('Esa hora no existe o se repite por el cambio de horario de Chile. Elige otra hora.')
+    stamp = candidates.pop()
+    if stamp <= (time.time() if now is None else now):
+        raise ValueError('La fecha y hora de cierre deben estar en el futuro.')
+    return stamp
+
+
+def is_closed(event, now=None):
+    deadline = event.get('closes_at')
+    return bool(event['closed']) or (deadline is not None and deadline <= (time.time() if now is None else now))
 
 
 def validate(server, required, caps):
@@ -64,6 +95,9 @@ class Store:
                     user INTEGER NOT NULL, role TEXT, class TEXT, status TEXT NOT NULL,
                     UNIQUE(war,user));
             ''')
+            columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(wars)')).fetchall()}
+            if 'closes_at' not in columns:
+                await db.execute('ALTER TABLE wars ADD COLUMN closes_at INTEGER')
 
     async def settings(self, guild):
         async with self.transaction() as db:
@@ -90,20 +124,33 @@ class Store:
         async with self.transaction() as db:
             await db.execute('INSERT INTO profiles VALUES (?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET family=excluded.family, main=excluded.main', (guild, user, family, main))
 
-    async def create(self, guild, channel, server, required, caps):
+    async def create(self, guild, channel, server, required, caps, closes_at=None):
         validate(server, required, caps)
         async with self.transaction() as db:
-            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps) VALUES (?,?,?,?,?)',
-                                      (guild, channel, server, required, json.dumps(caps)))
+            if closes_at is not None and (type(closes_at) is not int or closes_at <= time.time()):
+                raise ValueError('La fecha de cierre ya pasó. Crea un nuevo borrador con una hora futura.')
+            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at) VALUES (?,?,?,?,?,?)',
+                                      (guild, channel, server, required, json.dumps(caps), closes_at))
             return cursor.lastrowid
 
     async def bind(self, war, message):
         async with self.transaction() as db:
             await db.execute('UPDATE wars SET message=? WHERE id=?', (message, war))
 
-    async def wars(self):
+    async def wars(self, include_closed=False):
         async with self.transaction() as db:
-            return [dict(r) for r in await (await db.execute('SELECT * FROM wars WHERE message IS NOT NULL AND closed=0')).fetchall()]
+            query = 'SELECT * FROM wars WHERE message IS NOT NULL'
+            if not include_closed:
+                query += ' AND closed=0'
+            return [dict(r) for r in await (await db.execute(query)).fetchall()]
+
+    async def close_due(self):
+        async with self.transaction() as db:
+            rows = await (await db.execute('SELECT id FROM wars WHERE closed=0 AND closes_at<=?', (time.time(),))).fetchall()
+            ids = [r['id'] for r in rows]
+            if ids:
+                await db.executemany('UPDATE wars SET closed=1 WHERE id=?', [(war,) for war in ids])
+            return ids
 
     async def snapshot(self, war):
         async with self.transaction() as db:
@@ -126,7 +173,7 @@ class Store:
             raise ValueError('Clase desconocida.')
         async with self.transaction() as db:
             event = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=?', (war, guild))).fetchone()
-            if not event or event['closed']:
+            if not event or is_closed(dict(event)):
                 raise ValueError('Esta guerra no está abierta.')
             profile = await (await db.execute('SELECT * FROM profiles WHERE guild=? AND user=?', (guild, user))).fetchone()
             if not profile:

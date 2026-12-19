@@ -1,5 +1,4 @@
 import asyncio
-import io
 import logging
 import os
 from collections import defaultdict
@@ -9,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from .domain import CLASSES, ROLES, SERVERS, Store, validate
+from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed
 
 log = logging.getLogger(__name__)
 
@@ -58,13 +57,29 @@ def clean(value):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(value))
 
 
+def summarize_lines(lines, limit=800):
+    if not lines:
+        return 'Sin inscritos'
+    result = []
+    suffix = '… Consulta «Ver lista» para ver todos.'
+    for line in lines:
+        if len('\n'.join([*result, line])) > limit - len(suffix) - 1:
+            result.append(suffix)
+            break
+        result.append(line)
+    return '\n'.join(result)
+
+
 def announcement(event):
     entries = event['signups']
     confirmed = sum(r['status'] == 'yes' for r in entries)
     waiting = sum(r['status'] == 'waiting' for r in entries)
     embed = discord.Embed(title=f"Node War · {event['server']} · {SERVERS[event['server']]}",
                           description=f"**Participantes: {confirmed}/{event['required']}**\nEn espera: {waiting}",
-                          color=discord.Color.dark_red() if event['closed'] else discord.Color.gold())
+                          color=discord.Color.dark_red() if is_closed(event) else discord.Color.gold())
+    if event.get('closes_at') is not None:
+        stamp = event['closes_at']
+        embed.description += f'\nCierre de inscripciones: <t:{stamp}:F> (<t:{stamp}:R>)'
     for role in ROLES:
         rows = [r for r in entries if r['role'] == role]
         yes = [r for r in rows if r['status'] == 'yes']
@@ -72,17 +87,16 @@ def announcement(event):
         lines = []
         for r in yes:
             cls = r['class'] or r['main']
-            lines.append(f"• {clean(r['family'])}" + (f" — {clean(cls)}" if cls else ''))
+            lines.append(f"• <@{r['user']}>" + (f" — {clean(cls)}" if cls else ''))
         if wait:
-            lines.append('**En espera:** ' + ', '.join(clean(r['family']) for r in wait))
-        value = '\n'.join(lines) or 'Sin inscritos'
-        if len(value) > 800:
-            value = value[:740] + '\n… Consulta «Ver lista» para ver todos.'
+            lines.append('**En espera:**')
+            lines.extend(f"• <@{r['user']}>" for r in wait)
+        value = summarize_lines(lines)
         embed.add_field(name=f"{role} · {len(yes)}/{event['caps'][role]}", value=value, inline=False)
     absent = [r for r in entries if r['status'] == 'no']
     embed.add_field(name=f'No participan · {len(absent)}',
-                    value=(', '.join(clean(r['family']) for r in absent)[:700] or 'Sin respuestas'), inline=False)
-    embed.set_footer(text=f"Guerra #{event['id']} · " + ('Cerrada' if event['closed'] else 'Cupos por orden de inscripción · Clase opcional'))
+                    value=summarize_lines([f"<@{r['user']}>" for r in absent], 700) if absent else 'Sin respuestas', inline=False)
+    embed.set_footer(text=f"Guerra #{event['id']} · " + ('Cerrada' if is_closed(event) else 'Cupos por orden de inscripción · Clase opcional'))
     return embed
 
 
@@ -291,7 +305,7 @@ class WarView(SafeView):
             await interaction.response.send_modal(RegisterModal(self.bot, None))
             return
         event = await self.bot.store.snapshot(self.war)
-        if event['closed']:
+        if is_closed(event):
             raise ValueError('Esta guerra está cerrada.')
         current = next((r for r in event['signups'] if r['user'] == interaction.user.id and r['status'] != 'no'), None)
         view = SignupView(self.bot, interaction.user.id, self.war, profile['main'], current)
@@ -316,13 +330,43 @@ class WarView(SafeView):
     @discord.ui.button(label='Ver lista', custom_id='list')
     async def roster(self, interaction, button):
         event = await self.bot.store.snapshot(self.war)
-        lines = [f"{event['server']} · {SERVERS[event['server']]} · Guerra #{self.war}"]
+        view = RosterView(interaction.user.id, event)
+        await interaction.response.send_message(embed=view.page(), view=view, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
+class RosterView(PrivateView):
+    def __init__(self, owner, event):
+        super().__init__(owner)
+        self.event, self.index = event, 0
+        self.pages = []
+        labels = {'yes': 'Confirmado', 'waiting': 'En espera', 'no': 'No participa'}
         for role in (*ROLES, None):
-            lines.append('\n' + (role or 'NO PARTICIPAN'))
-            for r in event['signups']:
-                if r['role'] == role:
-                    lines.append(f"{r['family']} | {r['class'] or r['main'] or 'sin clase'} | {r['status']}")
-        await interaction.response.send_message(file=discord.File(io.BytesIO('\n'.join(lines).encode()), filename=f'nodewar-{self.war}.txt'), ephemeral=True)
+            rows = [r for r in event['signups'] if r['role'] == role]
+            for start in range(0, len(rows), 20):
+                lines = [f"<@{r['user']}> · {clean(r['class'] or r['main'] or 'sin clase')} · {labels[r['status']]}"
+                         for r in rows[start:start + 20]]
+                self.pages.append((role or 'NO PARTICIPAN', '\n'.join(lines)))
+        if not self.pages:
+            self.pages = [('Participantes', 'Todavía no hay respuestas.')]
+
+    def page(self):
+        role, text = self.pages[self.index]
+        embed = discord.Embed(title=f"Guerra #{self.event['id']} · {role}", description=text)
+        embed.set_footer(text=f'Página {self.index + 1}/{len(self.pages)}')
+        self.previous.disabled = self.index == 0
+        self.next_page.disabled = self.index == len(self.pages) - 1
+        return embed
+
+    @discord.ui.button(label='Anterior')
+    async def previous(self, interaction, button):
+        self.index = max(0, self.index - 1)
+        await interaction.response.edit_message(embed=self.page(), view=self, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label='Siguiente')
+    async def next_page(self, interaction, button):
+        self.index = min(len(self.pages) - 1, self.index + 1)
+        await interaction.response.edit_message(embed=self.page(), view=self, allowed_mentions=discord.AllowedMentions.none())
 
 
 class ServerSelect(discord.ui.Select):
@@ -343,6 +387,7 @@ class CreateView(PrivateView):
 
 class TotalModal(SafeModal, title='Jugadores requeridos'):
     total = discord.ui.TextInput(label='¿Cuántos jugadores necesitas?', placeholder='Ejemplo: 30', max_length=3)
+    deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)', placeholder='Vacío = sin cierre automático', required=False, max_length=16)
 
     def __init__(self, bot, server):
         super().__init__()
@@ -357,24 +402,27 @@ class TotalModal(SafeModal, title='Jugadores requeridos'):
             raise ValueError('Introduce un número entero.') from None
         if not 1 <= total <= 200:
             raise ValueError('Introduce entre 1 y 200 jugadores.')
-        view = CapacityView(self.bot, interaction.user.id, self.server, total)
+        closes_at = parse_deadline(self.deadline.value)
+        view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at)
         await interaction.response.send_message(f'{self.server} · {SERVERS[self.server]} · {total} jugadores. Ahora configura los cupos por rol.', view=view, ephemeral=True)
 
 
 class CapacityView(PrivateView):
-    def __init__(self, bot, owner, server, total):
+    def __init__(self, bot, owner, server, total, closes_at=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total = bot, server, total
+        self.closes_at = closes_at
 
     @discord.ui.button(label='Configurar cupos por rol', style=discord.ButtonStyle.primary)
     async def configure(self, interaction, button):
-        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total))
+        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total, self.closes_at))
 
 
 class CapacityModal(SafeModal, title='Cupos por rol'):
-    def __init__(self, bot, server, total):
+    def __init__(self, bot, server, total, closes_at=None):
         super().__init__()
         self.bot, self.server, self.total = bot, server, total
+        self.closes_at = closes_at
         for role in ROLES:
             self.add_item(discord.ui.TextInput(label=role, placeholder='0 para no asignar cupos', max_length=3))
 
@@ -386,15 +434,16 @@ class CapacityModal(SafeModal, title='Cupos por rol'):
         except ValueError:
             raise ValueError('Todos los cupos deben ser números enteros.') from None
         validate(self.server, self.total, caps)
-        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps)
-        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': []}
+        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps, self.closes_at)
+        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': [], 'closes_at': self.closes_at}
         await interaction.response.send_message('Revisa el anuncio. Se publicará en el canal configurado con /m setup; si aún no hay configuración, se usará este canal.', embed=announcement(preview), view=view, ephemeral=True)
 
 
 class PublishView(PrivateView):
-    def __init__(self, bot, owner, server, total, caps):
+    def __init__(self, bot, owner, server, total, caps, closes_at=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total, self.caps = bot, server, total, caps
+        self.closes_at = closes_at
         self.published = False
         self.lock = asyncio.Lock()
 
@@ -407,7 +456,7 @@ class PublishView(PrivateView):
                 return
             config = await self.bot.store.settings(interaction.guild_id)
             channel = announcement_channel(interaction.guild, config['channel']) if config else interaction.channel
-            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps)
+            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at)
             event = await self.bot.store.snapshot(war)
             try:
                 message = await channel.send(embed=announcement(event), view=WarView(self.bot, war), allowed_mentions=discord.AllowedMentions.none())
@@ -440,8 +489,9 @@ class Machiavelli(commands.Bot):
 
     async def setup_hook(self):
         await self.store.init()
-        for event in await self.store.wars():
-            self.add_view(WarView(self, event['id']), message_id=event['message'])
+        await self.store.close_due()
+        for event in await self.store.wars(include_closed=True):
+            self.add_view(WarView(self, event['id'], is_closed(event)), message_id=event['message'])
             self.dirty.add(event['id'])
         await self.tree.sync()
         guild_id = os.getenv('DISCORD_GUILD_ID')
@@ -467,7 +517,7 @@ class Machiavelli(commands.Bot):
             return False
         try:
             channel = self.get_channel(event['channel']) or await self.fetch_channel(event['channel'])
-            await channel.get_partial_message(event['message']).edit(embed=announcement(event), view=WarView(self, war, bool(event['closed'])))
+            await channel.get_partial_message(event['message']).edit(embed=announcement(event), view=WarView(self, war, is_closed(event)), allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             log.warning('No se pudo actualizar la guerra %s; se reintentará.', war)
             self.dirty.add(war)
@@ -475,8 +525,9 @@ class Machiavelli(commands.Bot):
         self.dirty.discard(war)
         return True
 
-    @tasks.loop(seconds=60)
+    @tasks.loop(seconds=10)
     async def retry_updates(self):
+        self.dirty.update(await self.store.close_due())
         for war in list(self.dirty):
             async with self.war_locks[war]:
                 await self.refresh(war)
