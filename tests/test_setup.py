@@ -29,7 +29,7 @@ def interaction(target, admin=True):
     role = SimpleNamespace(id=30, managed=False, is_default=lambda: False)
     guild = SimpleNamespace(me=object(), get_channel=lambda id: target if id == target.id else None,
                             get_role=lambda id: role if id == role.id else None)
-    return SimpleNamespace(user=user, guild=guild, guild_id=1, channel_id=2, channel=SimpleNamespace(id=2, send=AsyncMock()),
+    return SimpleNamespace(user=user, permissions=discord.Permissions(administrator=admin), guild=guild, guild_id=1, channel_id=2, channel=SimpleNamespace(id=2, send=AsyncMock()),
                            response=SimpleNamespace(edit_message=AsyncMock(), defer=AsyncMock(), send_message=AsyncMock(), is_done=lambda: True),
                            followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
 
@@ -134,5 +134,32 @@ def test_global_command_sync_and_legacy_cleanup(tmp_path, monkeypatch):
         assert bot.tree.sync.call_args_list[1].kwargs['guild'].id == 123
         assert bot.tree.get_commands(guild=discord.Object(id=123)) == []
         assert {c.name for c in bot.tree.get_commands()} == {'registro', 'nw', 'm'}
+        await bot.close()
+    run(scenario())
+
+
+@pytest.mark.parametrize('role_name', ['Mentore', 'Admin', 'Oficial', 'Cualquier nombre'])
+def test_admin_role_name_does_not_matter(tmp_path, role_name):
+    from machiavelli.bot import is_admin, require_admin
+    from discord import app_commands
+
+    async def scenario():
+        bot = build_bot(str(tmp_path / 'permissions.sqlite'))
+        event = interaction(channel())
+        event.user.roles = [SimpleNamespace(name=role_name)]
+        assert is_admin(event)
+        assert require_admin(event)
+        view = SetupView(bot, event.user.id)
+        assert await view.interaction_check(event)
+        for group, command in [('m', 'setup'), ('nw', 'crear'), ('nw', 'cerrar')]:
+            check = bot.tree.get_command(group).get_command(command).checks[0]
+            assert check(event)
+            event.permissions = discord.Permissions.none()
+            with pytest.raises(app_commands.MissingPermissions):
+                check(event)
+            assert not is_admin(event)
+            event.permissions = discord.Permissions(administrator=True)
+        event.guild_id = None
+        assert not is_admin(event)
         await bot.close()
     run(scenario())

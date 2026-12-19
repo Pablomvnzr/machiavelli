@@ -22,7 +22,14 @@ async def feedback(interaction, message):
 
 
 def is_admin(interaction):
-    return isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+    # Discord calcula este permiso sumando todos los roles del miembro.
+    return interaction.guild_id is not None and interaction.permissions.administrator
+
+
+def require_admin(interaction):
+    if not is_admin(interaction):
+        raise app_commands.MissingPermissions(['administrator'])
+    return True
 
 
 def is_caller(member, role_id=None):
@@ -486,7 +493,7 @@ def build_bot(database='data/machiavelli.db'):
                                     guild_only=True, default_permissions=discord.Permissions(administrator=True))
 
     @management.command(name='setup', description='Configura el canal de Node Wars y el rol autorizado como CALLER')
-    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.check(require_admin)
     async def setup(interaction: discord.Interaction):
         config = await bot.store.settings(interaction.guild_id)
         view = SetupView(bot, interaction.user.id, config)
@@ -497,12 +504,12 @@ def build_bot(database='data/machiavelli.db'):
     group = app_commands.Group(name='nw' , description='Organiza las Node Wars', guild_only=True, default_permissions=discord.Permissions(administrator=True))
 
     @group.command(name='crear', description='Asistente para preparar un anuncio de Node War')
-    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.check(require_admin)
     async def create(interaction: discord.Interaction):
         await interaction.response.send_message('Primero, selecciona el servidor. El tier se asigna automáticamente.', view=CreateView(bot, interaction.user.id), ephemeral=True)
 
     @group.command(name='cerrar', description='Cierra las inscripciones de una guerra')
-    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.check(require_admin)
     async def close(interaction: discord.Interaction, numero: int):
         event = await bot.store.snapshot(numero)
         if event['guild'] != interaction.guild_id:
