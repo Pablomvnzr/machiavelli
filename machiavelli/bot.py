@@ -25,8 +25,26 @@ def is_admin(interaction):
     return isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
 
 
-def is_caller(member):
-    return isinstance(member, discord.Member) and any(r.name == 'CALLER' for r in member.roles)
+def is_caller(member, role_id=None):
+    return isinstance(member, discord.Member) and any(
+        r.id == role_id if role_id is not None else r.name == 'CALLER'
+        for r in member.roles)
+
+
+def announcement_channel(guild, channel_id):
+    channel = guild.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        raise ValueError('El canal de anuncios ya no existe o no es un canal de texto. Revisa /m setup.')
+    member = guild.me
+    if member is None:
+        raise ValueError('No se pudo comprobar el acceso del bot. Inténtalo de nuevo.')
+    permissions = channel.permissions_for(member)
+    required = {'view_channel': 'Ver canal', 'send_messages': 'Enviar mensajes',
+                'embed_links': 'Insertar enlaces', 'attach_files': 'Adjuntar archivos'}
+    missing = [label for attr, label in required.items() if not getattr(permissions, attr)]
+    if missing:
+        raise ValueError('Al bot le faltan permisos en el canal elegido: ' + ', '.join(missing))
+    return channel
 
 
 def clean(value):
@@ -91,6 +109,64 @@ class PrivateView(SafeView):
         return True
 
 
+class SetupChannel(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(placeholder='Canal para los anuncios de Node War',
+                         channel_types=[discord.ChannelType.text], row=0)
+
+    async def callback(self, interaction):
+        self.view.channel_id = self.values[0].id
+        await interaction.response.edit_message(content=self.view.summary(), view=self.view)
+
+
+class SetupCaller(discord.ui.RoleSelect):
+    def __init__(self):
+        super().__init__(placeholder='Rol de Discord autorizado como CALLER', row=1)
+
+    async def callback(self, interaction):
+        self.view.role_id = self.values[0].id
+        await interaction.response.edit_message(content=self.view.summary(), view=self.view)
+
+
+class SetupView(PrivateView):
+    def __init__(self, bot, owner, config=None):
+        super().__init__(owner, admin=True)
+        self.bot = bot
+        self.channel_id = config['channel'] if config else None
+        self.role_id = config['caller_role'] if config else None
+        self.add_item(SetupChannel())
+        self.add_item(SetupCaller())
+
+    def summary(self):
+        channel = f'<#{self.channel_id}>' if self.channel_id else 'sin elegir'
+        role = f'<@&{self.role_id}>' if self.role_id else 'sin elegir'
+        return (f'**Configuración de Machiavelli para este servidor**\n'
+                f'Canal de anuncios: {channel}\nRol autorizado como CALLER: {role}\n'
+                'Elige ambos y pulsa Guardar. Puedes repetir /m setup para cambiarlos. '
+                'Los anuncios existentes conservarán su canal.')
+
+    @discord.ui.button(label='Guardar configuración', style=discord.ButtonStyle.success, row=2)
+    async def save(self, interaction, button):
+        if not is_admin(interaction):
+            raise ValueError('Solo administradores pueden configurar Machiavelli.')
+        if not self.channel_id or not self.role_id:
+            raise ValueError('Selecciona un canal y un rol antes de guardar.')
+        announcement_channel(interaction.guild, self.channel_id)
+        role = interaction.guild.get_role(self.role_id)
+        if role is None or role.is_default() or role.managed:
+            raise ValueError('Selecciona un rol existente para personas; no @everyone ni un rol de integración.')
+        await self.bot.store.configure(interaction.guild_id, self.channel_id, self.role_id)
+        await interaction.response.edit_message(
+            content=f'Configuración guardada. Los nuevos anuncios irán a <#{self.channel_id}>. '
+                    f'El rol <@&{self.role_id}> habilita el puesto CALLER. Ya puedes usar /nw crear.', view=None)
+        self.stop()
+
+    @discord.ui.button(label='Cancelar', row=2)
+    async def cancel(self, interaction, button):
+        await interaction.response.edit_message(content='Configuración cancelada. No se guardaron cambios.', view=None)
+        self.stop()
+
+
 class ClassSelect(discord.ui.Select):
     def __init__(self, classes, row):
         super().__init__(placeholder=f'Clase opcional ({classes[0]}–{classes[-1]})', row=row,
@@ -128,7 +204,7 @@ class ProfileClasses(PrivateView):
         await self.save.callback(interaction)
 
 
-class RegisterModal(SafeModal, title='Registro de Auditore'):
+class RegisterModal(SafeModal, title='Registro de Familia'):
     family = discord.ui.TextInput(label='Nombre de Familia', min_length=1, max_length=32)
 
     def __init__(self, bot, profile):
@@ -151,8 +227,8 @@ class RoleSelect(discord.ui.Select):
                          options=[discord.SelectOption(label=r) for r in ROLES])
 
     async def callback(self, interaction):
-        if self.values[0] == 'CALLER' and not is_caller(interaction.user):
-            await feedback(interaction, 'Necesitas el rol de Discord CALLER.')
+        if self.values[0] == 'CALLER' and not await self.view.bot.can_call(interaction):
+            await feedback(interaction, 'Necesitas el rol de caller configurado para este servidor.')
             return
         self.view.role = self.values[0]
         await interaction.response.edit_message(content=self.view.summary(), view=self.view)
@@ -178,7 +254,7 @@ class SignupView(PrivateView):
         await interaction.response.defer(ephemeral=True)
         async with self.bot.war_locks[self.war]:
             status = await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id,
-                                                  self.role, self.class_name, is_caller(interaction.user))
+                                                  self.role, self.class_name, await self.bot.can_call(interaction))
             updated = await self.bot.refresh(self.war)
         message = 'Inscripción confirmada.' if status == 'yes' else 'Quedaste en espera. Entrarás automáticamente cuando haya cupo en tu rol.'
         if not updated:
@@ -304,7 +380,7 @@ class CapacityModal(SafeModal, title='Cupos por rol'):
         validate(self.server, self.total, caps)
         view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps)
         preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': []}
-        await interaction.response.send_message('Revisa el anuncio. Se publicará en este canal al confirmar.', embed=announcement(preview), view=view, ephemeral=True)
+        await interaction.response.send_message('Revisa el anuncio. Se publicará en el canal configurado con /m setup; si aún no hay configuración, se usará este canal.', embed=announcement(preview), view=view, ephemeral=True)
 
 
 class PublishView(PrivateView):
@@ -321,10 +397,12 @@ class PublishView(PrivateView):
             if self.published:
                 await feedback(interaction, 'Este anuncio ya fue publicado.')
                 return
-            war = await self.bot.store.create(interaction.guild_id, interaction.channel_id, self.server, self.total, self.caps)
+            config = await self.bot.store.settings(interaction.guild_id)
+            channel = announcement_channel(interaction.guild, config['channel']) if config else interaction.channel
+            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps)
             event = await self.bot.store.snapshot(war)
             try:
-                message = await interaction.channel.send(embed=announcement(event), view=WarView(self.bot, war), allowed_mentions=discord.AllowedMentions.none())
+                message = await channel.send(embed=announcement(event), view=WarView(self.bot, war), allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException:
                 await self.bot.store.close(war, interaction.guild_id)
                 raise
@@ -353,14 +431,19 @@ class Machiavelli(commands.Bot):
         for event in await self.store.wars():
             self.add_view(WarView(self, event['id']), message_id=event['message'])
             self.dirty.add(event['id'])
+        await self.tree.sync()
         guild_id = os.getenv('DISCORD_GUILD_ID')
         if guild_id:
             guild = discord.Object(id=int(guild_id))
-            self.tree.copy_global_to(guild=guild)
+            # Retirar los comandos de prueba anteriores para evitar duplicados
+            # con los comandos globales disponibles en todos los servidores.
+            self.tree.clear_commands(guild=guild)
             await self.tree.sync(guild=guild)
-        else:
-            await self.tree.sync()
         self.retry_updates.start()
+
+    async def can_call(self, interaction):
+        config = await self.store.settings(interaction.guild_id)
+        return is_caller(interaction.user, config['caller_role'] if config else None)
 
     async def close(self):
         self.retry_updates.cancel()
@@ -399,7 +482,19 @@ def build_bot(database='data/machiavelli.db'):
     async def register(interaction: discord.Interaction):
         await interaction.response.send_modal(RegisterModal(bot, await bot.store.profile(interaction.guild_id, interaction.user.id)))
 
-    group = app_commands.Group(name='nw', description='Organiza las Node Wars', guild_only=True, default_permissions=discord.Permissions(administrator=True))
+    management = app_commands.Group(name='m', description='Configura Machiavelli para este servidor',
+                                    guild_only=True, default_permissions=discord.Permissions(administrator=True))
+
+    @management.command(name='setup', description='Configura el canal de Node Wars y el rol autorizado como CALLER')
+    @app_commands.checks.has_permissions(administrator=True)
+    async def setup(interaction: discord.Interaction):
+        config = await bot.store.settings(interaction.guild_id)
+        view = SetupView(bot, interaction.user.id, config)
+        await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
+
+    bot.tree.add_command(management)
+
+    group = app_commands.Group(name='nw' , description='Organiza las Node Wars', guild_only=True, default_permissions=discord.Permissions(administrator=True))
 
     @group.command(name='crear', description='Asistente para preparar un anuncio de Node War')
     @app_commands.checks.has_permissions(administrator=True)

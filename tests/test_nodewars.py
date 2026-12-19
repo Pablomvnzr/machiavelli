@@ -111,7 +111,7 @@ def test_discord_components_and_embed(tmp_path):
         profile = ProfileClasses(bot, 1, 'Familia', None)
         assert len(profile.children) == 4
         commands = {c.name: c for c in bot.tree.get_commands()}
-        assert set(commands) == {'registro', 'nw'}
+        assert set(commands) == {'registro', 'nw', 'm'}
         assert commands['nw'].default_permissions.administrator
         event = {'id': 1, 'server': 'Ulukita1', 'required': 200,
                  'caps': dict.fromkeys(ROLES, 40), 'closed': False,
@@ -135,7 +135,7 @@ def test_wizard_publish_and_signup_callbacks(tmp_path, monkeypatch):
                                    defer=AsyncMock(), is_done=lambda: True)
         return SimpleNamespace(user=SimpleNamespace(id=7), guild_id=1, channel_id=2,
                                response=response, followup=SimpleNamespace(send=AsyncMock()),
-                               channel=SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=99, jump_url='https://discord.com/channels/1/2/99'))),
+                               channel=SimpleNamespace(id=2, send=AsyncMock(return_value=SimpleNamespace(id=99, jump_url='https://discord.com/channels/1/2/99'))),
                                edit_original_response=AsyncMock())
 
     async def scenario():

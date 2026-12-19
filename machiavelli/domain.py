@@ -50,6 +50,8 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         async with self.transaction() as db:
             await db.executescript('''
+                CREATE TABLE IF NOT EXISTS guild_settings (
+                    guild INTEGER PRIMARY KEY, channel INTEGER NOT NULL, caller_role INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS profiles (
                     guild INTEGER, user INTEGER, family TEXT NOT NULL, main TEXT,
                     PRIMARY KEY(guild,user));
@@ -62,6 +64,17 @@ class Store:
                     user INTEGER NOT NULL, role TEXT, class TEXT, status TEXT NOT NULL,
                     UNIQUE(war,user));
             ''')
+
+    async def settings(self, guild):
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT * FROM guild_settings WHERE guild=?', (guild,))).fetchone()
+            return dict(row) if row else None
+
+    async def configure(self, guild, channel, caller_role):
+        if any(type(value) is not int or value <= 0 for value in (guild, channel, caller_role)):
+            raise ValueError('Elige un canal y un rol válidos.')
+        async with self.transaction() as db:
+            await db.execute('INSERT INTO guild_settings VALUES (?,?,?) ON CONFLICT(guild) DO UPDATE SET channel=excluded.channel, caller_role=excluded.caller_role', (guild, channel, caller_role))
 
     async def profile(self, guild, user):
         async with self.transaction() as db:
@@ -108,7 +121,7 @@ class Store:
         if role is not None and role not in ROLES:
             raise ValueError('Rol desconocido.')
         if role == 'CALLER' and not caller:
-            raise ValueError('Solo los usuarios con el rol de Discord CALLER pueden ocupar ese puesto.')
+            raise ValueError('Solo los usuarios con el rol de caller autorizado en este servidor pueden ocupar ese puesto.')
         if class_name and class_name not in CLASSES:
             raise ValueError('Clase desconocida.')
         async with self.transaction() as db:

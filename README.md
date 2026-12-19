@@ -1,6 +1,21 @@
 # Machiavelli
 
-Bot de Discord para organizar las Node Wars de Auditore. Python 3.13 y SQLite local.
+Bot de Discord para organizar Node Wars en múltiples servidores. Python 3.13 y SQLite local.
+
+## Configuración por servidor
+
+Un administrador ejecuta **`/m setup`** y elige:
+
+- El canal de texto donde se publicarán los nuevos anuncios de Node War.
+- El rol de Discord autorizado para ocupar el puesto CALLER (puede tener cualquier nombre).
+
+Al guardar, el bot comprueba que puede ver el canal, enviar mensajes, insertar enlaces y adjuntar archivos. No crea ni modifica canales o roles. Se puede repetir el comando para cambiar la configuración. Los anuncios anteriores conservan su canal; el rol autorizado se comprueba con la configuración vigente en cada nueva inscripción o cambio.
+
+La configuración persiste por ID de servidor. Los perfiles y guerras de un servidor no se comparten con otro. El rol se guarda por ID, por lo que renombrarlo no rompe la configuración. Si se elimina el rol o canal, hay que seleccionar su reemplazo en `/m setup`.
+
+Para mantener la compatibilidad con servidores que aún no ejecutaron setup, los anuncios se publican en el canal del comando y se acepta el rol llamado exactamente `CALLER`.
+
+Los comandos se registran globalmente para poder usarlos al instalar Machiavelli en otros servidores. Discord puede tardar en mostrarlos; reiniciar el cliente puede ayudar a renovar la lista.
 
 ## Flujo de los integrantes
 
@@ -15,7 +30,7 @@ Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe 
 
 ## Flujo de administradores
 
-`/nw crear` inicia un asistente privado en el canal donde se publicará el anuncio:
+`/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
 2. Indicar el número de jugadores requeridos (1–200).
@@ -29,7 +44,7 @@ La suma de cupos debe coincidir con el total requerido. Un rol con cero cupos so
 ## Reglas de inscripción
 
 - Una inscripción por miembro y guerra; perfiles separados por servidor Discord.
-- Solo miembros que tengan el rol de Discord llamado exactamente `CALLER` pueden inscribirse como CALLER. Se comprueba al confirmar.
+- Solo miembros que tengan el rol de caller configurado para ese servidor pueden inscribirse como CALLER. Se comprueba al confirmar; sin setup se usa el nombre exacto `CALLER`.
 - Los cupos se asignan por orden de inscripción en cada rol; el excedente queda en espera.
 - Cambiar de rol coloca al usuario al final de la cola del nuevo rol. Cambiar solo la clase no altera la prioridad.
 - El contador principal muestra **confirmados / requeridos**; la espera y las ausencias aparecen por separado.
@@ -44,7 +59,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.lock.txt
 ```
 
-Crear un archivo `.env` local siguiendo los nombres de `.env.example`. Configurar `DISCORD_TOKEN` directamente en ese archivo, nunca en el chat ni en Git. `DISCORD_GUILD_ID` es opcional y permite registrar los comandos en un servidor de pruebas. Sin él se registran globalmente y su aparición puede tardar.
+Crear un archivo `.env` local siguiendo los nombres de `.env.example`. Configurar `DISCORD_TOKEN` directamente en ese archivo, nunca en el chat ni en Git. `DISCORD_GUILD_ID` es opcional y ahora solo identifica el antiguo servidor de pruebas: al iniciar se retiran allí los comandos locales antiguos para evitar duplicados con los globales. No limita en qué servidores funciona el bot.
 
 ```sh
 python -m machiavelli
@@ -62,6 +77,6 @@ python -m pytest -q
 
 Las pruebas cubren registro, separación entre servidores, restricción CALLER, cupos, espera FIFO, bajas, cambios de rol, clics repetidos, concurrencia, persistencia, cierre y límites de componentes/anuncios de Discord.
 
-Pendiente de validación en un servidor Discord real: publicación, permisos efectivos del canal, interacción de formularios/botones y recuperación de anuncios tras reiniciar. No se ha iniciado sesión con ningún token ni publicado anuncios reales.
+Pendiente de validación en un servidor Discord real: publicación, permisos efectivos del canal, interacción de formularios/botones y recuperación de anuncios tras reiniciar. El bot ya se ha conectado al servidor de desarrollo. Las pruebas de interfaz siguen requiriendo interacción manual en Discord.
 
 Fuentes de referencia: [componentes de discord.py](https://discordpy.readthedocs.io/en/stable/interactions/api.html), [clases de Black Desert SA](https://www.sa.playblackdesert.com/es-MX/GameInfo/Class/Main). Los tiers siguen la configuración indicada para Auditore.
