@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import defaultdict
 
 import discord
@@ -476,6 +478,80 @@ class PublishView(PrivateView):
             self.stop()
 
 
+class EditWarView(PrivateView):
+    def __init__(self, bot, owner, war):
+        super().__init__(owner, admin=True)
+        self.bot, self.war = bot, war
+
+    async def event(self, interaction):
+        require_admin(interaction)
+        event = await self.bot.store.snapshot(self.war)
+        if event['guild'] != interaction.guild_id or not event['message']:
+            raise ValueError('El anuncio no pertenece a este servidor o no está publicado.')
+        return event
+
+    @discord.ui.button(label='Cambiar hora de cierre', style=discord.ButtonStyle.primary)
+    async def deadline(self, interaction, button):
+        await interaction.response.send_modal(EditDeadlineModal(self.bot, await self.event(interaction)))
+
+    @discord.ui.button(label='Cambiar cupos por rol', style=discord.ButtonStyle.primary)
+    async def capacities(self, interaction, button):
+        await interaction.response.send_modal(EditCapsModal(self.bot, await self.event(interaction)))
+
+
+async def apply_edit(bot, interaction, war, **changes):
+    require_admin(interaction)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.war_locks[war]:
+        await bot.store.edit(war, interaction.guild_id, **changes)
+        updated = await bot.refresh(war)
+        event = await bot.store.snapshot(war)
+    message = ('Anuncio actualizado.' if updated else
+               'Cambios guardados. Discord no permitió actualizar el anuncio; se reintentará automáticamente.')
+    if is_closed(event):
+        message += ' Las inscripciones siguen cerradas.'
+    else:
+        message += ' Las inscripciones están abiertas.'
+    await interaction.followup.send(message, embed=announcement(event), ephemeral=True,
+                                    allowed_mentions=discord.AllowedMentions.none())
+
+
+class EditDeadlineModal(SafeModal, title='Editar cierre de inscripciones'):
+    deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)',
+                                    placeholder='Vacío = sin cierre automático', required=False, max_length=16)
+    reopen = discord.ui.TextInput(label='Reabrir si está cerrada (sí/no)', default='no', max_length=3)
+
+    def __init__(self, bot, event):
+        super().__init__()
+        self.bot, self.war = bot, event['id']
+        if event.get('closes_at') is not None:
+            self.deadline.default = datetime.fromtimestamp(event['closes_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
+
+    async def on_submit(self, interaction):
+        require_admin(interaction)
+        value = self.reopen.value.strip().lower()
+        if value not in ('sí', 'si', 'no'):
+            raise ValueError('En Reabrir escribe sí o no.')
+        await apply_edit(self.bot, interaction, self.war,
+                         closes_at=parse_deadline(self.deadline.value), reopen=value in ('sí', 'si'))
+
+
+class EditCapsModal(SafeModal, title='Editar cupos por rol'):
+    def __init__(self, bot, event):
+        super().__init__()
+        self.bot, self.war = bot, event['id']
+        for role in ROLES:
+            self.add_item(discord.ui.TextInput(label=role, default=str(event['caps'][role]), max_length=3))
+
+    async def on_submit(self, interaction):
+        require_admin(interaction)
+        try:
+            caps = {role: int(item.value) for role, item in zip(ROLES, self.children)}
+        except ValueError:
+            raise ValueError('Todos los cupos deben ser números enteros.') from None
+        await apply_edit(self.bot, interaction, self.war, caps=caps)
+
+
 class Machiavelli(commands.Bot):
     def __init__(self, database):
         super().__init__(
@@ -563,6 +639,21 @@ def build_bot(database='data/machiavelli.db'):
     @app_commands.check(require_admin)
     async def create(interaction: discord.Interaction):
         await interaction.response.send_message('Primero, selecciona el servidor. El tier se asigna automáticamente.', view=CreateView(bot, interaction.user.id), ephemeral=True)
+
+    @group.command(name='editar', description='Cambia el cierre y los cupos de un anuncio publicado')
+    @app_commands.describe(numero='Número de guerra que aparece al pie del anuncio')
+    @app_commands.check(require_admin)
+    async def edit(interaction: discord.Interaction, numero: int):
+        event = await bot.store.snapshot(numero)
+        if event['guild'] != interaction.guild_id or not event['message']:
+            raise ValueError('El anuncio no pertenece a este servidor o no está publicado.')
+        await interaction.response.send_message(
+            'Elige qué cambiar. Los formularios muestran los valores actuales. '
+            'El total requerido será la suma de los cupos. Al reducir cupos, los últimos inscritos pasan a espera; '
+            'al aumentarlos, entran los primeros de la cola. Cambiar el cierre no reabre una guerra cerrada '
+            'salvo que indiques «sí» en Reabrir.',
+            embed=announcement(event), view=EditWarView(bot, interaction.user.id, numero), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
     @group.command(name='cerrar', description='Cierra las inscripciones de una guerra')
     @app_commands.check(require_admin)

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import aiosqlite
 
+UNCHANGED = object()
+
 ROLES = ('CALLER', 'MAIN BALL', 'DEFENSA', 'ARTILLEROS', 'BANDERA')
 SERVERS = {'Balenos1': 'T1', 'Serendia1': 'T1', 'Edania1': 'T2',
            'Valencia1': 'T2', 'Ulukita1': 'T3', 'Calpheon1': 'T3'}
@@ -187,13 +189,44 @@ class Store:
                 await db.execute('INSERT INTO signups(war,user,role,class,status) VALUES (?,?,?,?,?)',
                                  (war, user, role, class_name, 'waiting' if role else 'no'))
             caps = json.loads(event['caps'])
-            for name in ROLES:
-                rows = await (await db.execute('SELECT seq FROM signups WHERE war=? AND role=? ORDER BY seq', (war, name))).fetchall()
-                for index, row in enumerate(rows):
-                    await db.execute('UPDATE signups SET status=? WHERE seq=?',
-                                     ('yes' if index < caps[name] else 'waiting', row['seq']))
+            await self.rebalance(db, war, caps)
             row = await (await db.execute('SELECT status FROM signups WHERE war=? AND user=?', (war, user))).fetchone()
             return row['status']
+
+    @staticmethod
+    async def rebalance(db, war, caps):
+        for name in ROLES:
+            rows = await (await db.execute('SELECT seq FROM signups WHERE war=? AND role=? ORDER BY seq', (war, name))).fetchall()
+            for index, row in enumerate(rows):
+                await db.execute('UPDATE signups SET status=? WHERE seq=?',
+                                 ('yes' if index < caps[name] else 'waiting', row['seq']))
+
+    async def edit(self, war, guild, *, caps=None, closes_at=UNCHANGED, reopen=False):
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
+            if not row:
+                raise ValueError('No se encontró un anuncio publicado de esta guerra en este servidor.')
+            event = dict(row)
+            if caps is not None:
+                if set(caps) != set(ROLES) or any(type(n) is not int for n in caps.values()):
+                    raise ValueError('Los cupos deben ser números enteros para los cinco roles.')
+                required = sum(caps.values())
+                validate(event['server'], required, caps)
+            deadline = event['closes_at'] if closes_at is UNCHANGED else closes_at
+            if closes_at is not UNCHANGED and deadline is not None:
+                if type(deadline) is not int or deadline <= time.time():
+                    raise ValueError('La fecha y hora de cierre deben estar en el futuro.')
+            if reopen and deadline is not None and deadline <= time.time():
+                raise ValueError('Para reabrir, establece una fecha futura o elimina el cierre automático.')
+            # Mantener cerrado si venció mientras el formulario estaba abierto,
+            # salvo que el administrador pida explícitamente reabrir.
+            closed = 0 if reopen else int(is_closed(event))
+            if caps is not None:
+                await db.execute('UPDATE wars SET caps=?,required=? WHERE id=?', (json.dumps(caps), required, war))
+                await self.rebalance(db, war, caps)
+            if closes_at is not UNCHANGED:
+                await db.execute('UPDATE wars SET closes_at=? WHERE id=?', (deadline, war))
+            await db.execute('UPDATE wars SET closed=? WHERE id=?', (closed, war))
 
     async def close(self, war, guild):
         async with self.transaction() as db:

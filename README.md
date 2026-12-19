@@ -39,6 +39,13 @@ Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe 
 
 La suma de cupos debe coincidir con el total requerido. Un rol con cero cupos solo admite espera. Los comandos de administración requieren el permiso **Administrador** de Discord, comprobado también al usar el asistente.
 
+`/nw editar numero:1` abre un panel privado para editar el anuncio cuyo número aparece al pie:
+
+- **Cambiar hora de cierre:** formulario con la fecha actual, en hora de Chile. Dejar vacío elimina el cierre automático. Una guerra cerrada sigue cerrada a menos que el administrador escriba `sí` en **Reabrir si está cerrada**; para reabrir debe elegir una fecha futura o dejar el cierre vacío.
+- **Cambiar cupos por rol:** formulario con los cinco valores actuales. El total requerido se recalcula como su suma (1–200). Al reducir cupos, los últimos inscritos de ese rol pasan a espera; al aumentarlos, entran los primeros de la cola. Nadie pierde su inscripción, clase ni orden en la cola.
+
+Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje publicado, sin moverlo de canal. Se verifica el permiso Administrador al abrir y al guardar; no se pueden editar guerras de otro servidor. Si Discord falla al actualizar el mensaje, los cambios quedan guardados y se reintenta automáticamente.
+
 `/nw cerrar numero:1` cierra las inscripciones de la guerra cuyo número aparece al pie del anuncio.
 
 ## Reglas de inscripción
