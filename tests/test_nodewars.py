@@ -104,7 +104,7 @@ def test_discord_components_and_embed(tmp_path):
         bot = build_bot(str(tmp_path / 'bot.sqlite'))
         view = WarView(bot, 5)
         assert view.is_persistent()
-        assert len({c.custom_id for c in view.children}) == 5
+        assert len({c.custom_id for c in view.children}) == 6
         assert len(CapacityModal(bot, 'Balenos1', 30).children) == 5
         signup = SignupView(bot, 1, 5, None)
         assert all(len(c.options) <= 25 for c in signup.children if hasattr(c, 'options'))
@@ -144,10 +144,11 @@ def test_wizard_publish_and_signup_callbacks(tmp_path, monkeypatch):
         await bot.store.init()
         total = ui.TotalModal(bot, 'Ulukita1')
         total.total._value = '5'
+        total.start._value = '20/12/2090 22:00'
         step1 = interaction()
         await total.on_submit(step1)
         assert isinstance(step1.response.send_message.call_args.kwargs['view'], ui.CapacityView)
-        caps = ui.CapacityModal(bot, 'Ulukita1', 5)
+        caps = ui.CapacityModal(bot, 'Ulukita1', 5, starts_at=ui.parse_deadline('20/12/2090 22:00'))
         for child in caps.children:
             child._value = '1'
         step2 = interaction()

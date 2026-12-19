@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed
+from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round
 
 log = logging.getLogger(__name__)
 
@@ -73,12 +73,26 @@ def summarize_lines(lines, limit=800):
 
 
 def announcement(event):
+    number = event.get('round', 1)
+    if event.get('finished'):
+        embed = discord.Embed(title=f'Node War #{number} · Pendiente de preparar',
+                              description=f'Guerra #{number - 1} finalizada.\n**Inscripciones: 0**\nUn administrador puede pulsar **Preparar guerra** para configurar la siguiente.',
+                              color=discord.Color.dark_grey())
+        for role in ROLES:
+            embed.add_field(name=role, value='Sin inscritos', inline=False)
+        embed.set_footer(text=f"Anuncio #{event['id']} · Guerra #{number}")
+        return embed
     entries = event['signups']
     confirmed = sum(r['status'] == 'yes' for r in entries)
     waiting = sum(r['status'] == 'waiting' for r in entries)
-    embed = discord.Embed(title=f"Node War · {event['server']} · {SERVERS[event['server']]}",
+    title = f"Node War #{number} · {event['server']} · {SERVERS[event['server']]}"
+    if event.get('starts_at') is not None:
+        title += ' · ' + datetime.fromtimestamp(event['starts_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M') + ' (Chile)'
+    embed = discord.Embed(title=title,
                           description=f"**Participantes: {confirmed}/{event['required']}**\nEn espera: {waiting}",
                           color=discord.Color.dark_red() if is_closed(event) else discord.Color.gold())
+    if event.get('starts_at') is not None:
+        embed.description += f"\nHora de la guerra: <t:{event['starts_at']}:F> (<t:{event['starts_at']}:R>)"
     if event.get('closes_at') is not None:
         stamp = event['closes_at']
         embed.description += f'\nCierre de inscripciones: <t:{stamp}:F> (<t:{stamp}:R>)'
@@ -98,13 +112,15 @@ def announcement(event):
     absent = [r for r in entries if r['status'] == 'no']
     embed.add_field(name=f'No participan · {len(absent)}',
                     value=summarize_lines([f"<@{r['user']}>" for r in absent], 700) if absent else 'Sin respuestas', inline=False)
-    embed.set_footer(text=f"Guerra #{event['id']} · " + ('Cerrada' if is_closed(event) else 'Cupos por orden de inscripción · Clase opcional'))
+    embed.set_footer(text=f"Anuncio #{event['id']} · Guerra #{number} · " + ('Cerrada' if is_closed(event) else 'Cupos por orden de inscripción · Clase opcional'))
     return embed
 
 
 class SafeView(discord.ui.View):
     async def on_error(self, interaction, error, item):
-        if isinstance(error, ValueError):
+        if isinstance(error, app_commands.MissingPermissions):
+            await feedback(interaction, 'Esta opción es solo para administradores.')
+        elif isinstance(error, ValueError):
             await feedback(interaction, str(error))
         else:
             log.exception('Error de interacción', exc_info=error)
@@ -113,7 +129,9 @@ class SafeView(discord.ui.View):
 
 class SafeModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
-        if isinstance(error, ValueError):
+        if isinstance(error, app_commands.MissingPermissions):
+            await feedback(interaction, 'Esta opción es solo para administradores.')
+        elif isinstance(error, ValueError):
             await feedback(interaction, str(error))
         else:
             log.exception('Error de formulario', exc_info=error)
@@ -259,9 +277,10 @@ class RoleSelect(discord.ui.Select):
 
 
 class SignupView(PrivateView):
-    def __init__(self, bot, owner, war, main, current=None):
+    def __init__(self, bot, owner, war, main, current=None, round_number=1):
         super().__init__(owner)
         self.bot, self.war, self.main = bot, war, main
+        self.round_number = round_number
         self.role = current['role'] if current else None
         self.class_name = current['class'] if current else None
         self.add_item(RoleSelect())
@@ -278,7 +297,7 @@ class SignupView(PrivateView):
         await interaction.response.defer(ephemeral=True)
         async with self.bot.war_locks[self.war]:
             status = await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id,
-                                                  self.role, self.class_name, await self.bot.can_call(interaction))
+                                                  self.role, self.class_name, await self.bot.can_call(interaction), expected_round=self.round_number)
             updated = await self.bot.refresh(self.war)
         message = 'Inscripción confirmada.' if status == 'yes' else 'Quedaste en espera. Entrarás automáticamente cuando haya cupo en tu rol.'
         if not updated:
@@ -293,48 +312,104 @@ class SignupView(PrivateView):
 
 
 class WarView(SafeView):
-    def __init__(self, bot, war, closed=False):
+    def __init__(self, bot, war, closed=False, round_number=1, finished=False):
         super().__init__(timeout=None)
-        self.bot, self.war = bot, war
-        for item in self.children:
-            item.custom_id = f'nw:{war}:{item.custom_id}'
-            item.disabled = closed and item.custom_id.rsplit(':', 1)[-1] != 'list'
+        self.bot, self.war, self.round_number = bot, war, round_number
+        for item in list(self.children):
+            action = item.custom_id
+            if (finished and action != 'prepare') or (not finished and action == 'prepare'):
+                self.remove_item(item)
+                continue
+            item.custom_id = f'nw:{war}:{round_number}:{action}'
+            item.disabled = closed and action not in ('list', 'finish', 'prepare')
 
-    @discord.ui.button(label='Participar', style=discord.ButtonStyle.success, custom_id='join')
+    async def current(self, interaction):
+        event = await self.bot.store.snapshot(self.war)
+        if event['guild'] != interaction.guild_id:
+            raise ValueError('Este anuncio pertenece a otro servidor.')
+        check_round(event, self.round_number)
+        return event
+
+    @discord.ui.button(label='Participar', style=discord.ButtonStyle.success, custom_id='join', row=0)
     async def join(self, interaction, button):
+        event = await self.current(interaction)
+        if is_closed(event):
+            raise ValueError('Esta guerra está cerrada.')
         profile = await self.bot.store.profile(interaction.guild_id, interaction.user.id)
         if not profile:
             await interaction.response.send_modal(RegisterModal(self.bot, None))
             return
-        event = await self.bot.store.snapshot(self.war)
-        if is_closed(event):
-            raise ValueError('Esta guerra está cerrada.')
         current = next((r for r in event['signups'] if r['user'] == interaction.user.id and r['status'] != 'no'), None)
-        view = SignupView(self.bot, interaction.user.id, self.war, profile['main'], current)
+        view = SignupView(self.bot, interaction.user.id, self.war, profile['main'], current, self.round_number)
         await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
-    @discord.ui.button(label='No participar', style=discord.ButtonStyle.danger, custom_id='leave')
+    @discord.ui.button(label='No participar', style=discord.ButtonStyle.danger, custom_id='leave', row=0)
     async def leave(self, interaction, button):
         await interaction.response.defer(ephemeral=True)
         async with self.bot.war_locks[self.war]:
-            await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id)
+            await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id, expected_round=self.round_number)
             updated = await self.bot.refresh(self.war)
         await feedback(interaction, 'Registrado: no participas. Tu cupo queda libre.' + ('' if updated else ' Actualización del anuncio pendiente.'))
 
-    @discord.ui.button(label='Clase (opcional)', custom_id='class')
+    @discord.ui.button(label='Clase (opcional)', custom_id='class', row=0)
     async def change_class(self, interaction, button):
         await self.join.callback(interaction)
 
-    @discord.ui.button(label='Rol', custom_id='role')
+    @discord.ui.button(label='Rol', custom_id='role', row=0)
     async def change_role(self, interaction, button):
         await self.join.callback(interaction)
 
-    @discord.ui.button(label='Ver lista', custom_id='list')
+    @discord.ui.button(label='Ver lista', custom_id='list', row=0)
     async def roster(self, interaction, button):
-        event = await self.bot.store.snapshot(self.war)
+        event = await self.current(interaction)
         view = RosterView(interaction.user.id, event)
         await interaction.response.send_message(embed=view.page(), view=view, ephemeral=True,
                                                 allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label='Guerra finalizada', style=discord.ButtonStyle.danger, custom_id='finish', row=1)
+    async def finish(self, interaction, button):
+        require_admin(interaction)
+        event = await self.current(interaction)
+        if event['finished']:
+            raise ValueError('La guerra ya está finalizada.')
+        view = FinishView(self.bot, interaction.user.id, self.war, self.round_number)
+        await interaction.response.send_message(
+            f'¿Finalizar la guerra #{self.round_number}? Se guardará su registro, se vaciarán las inscripciones '
+            f'y este mismo anuncio quedará listo para preparar la guerra #{self.round_number + 1}.', view=view, ephemeral=True)
+
+    @discord.ui.button(label='Preparar guerra', style=discord.ButtonStyle.primary, custom_id='prepare', row=1)
+    async def prepare(self, interaction, button):
+        require_admin(interaction)
+        event = await self.current(interaction)
+        if not event['finished']:
+            raise ValueError('Ya hay una guerra preparada en este anuncio.')
+        await interaction.response.send_message(
+            f'Preparar guerra #{self.round_number}: selecciona el servidor.',
+            view=CreateView(self.bot, interaction.user.id, target=(self.war, self.round_number)), ephemeral=True)
+
+
+class FinishView(PrivateView):
+    def __init__(self, bot, owner, war, round_number):
+        super().__init__(owner, admin=True)
+        self.bot, self.war, self.round_number = bot, war, round_number
+
+    @discord.ui.button(label='Confirmar guerra finalizada', style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        require_admin(interaction)
+        await interaction.response.defer(ephemeral=True)
+        async with self.bot.war_locks[self.war]:
+            number = await self.bot.store.finish(self.war, interaction.guild_id, self.round_number)
+            updated = await self.bot.refresh(self.war)
+        text = f'Guerra finalizada. Inscripciones vacías; siguiente guerra: #{number}.'
+        if not updated:
+            text += ' Actualización del anuncio pendiente.'
+        await interaction.edit_original_response(content=text, view=None)
+        self.stop()
+
+    @discord.ui.button(label='Cancelar')
+    async def cancel(self, interaction, button):
+        await interaction.response.edit_message(content='Finalización cancelada. La guerra sigue igual.', view=None)
+        self.stop()
 
 
 class RosterView(PrivateView):
@@ -354,7 +429,7 @@ class RosterView(PrivateView):
 
     def page(self):
         role, text = self.pages[self.index]
-        embed = discord.Embed(title=f"Guerra #{self.event['id']} · {role}", description=text)
+        embed = discord.Embed(title=f"Guerra #{self.event.get('round', 1)} · {role}", description=text)
         embed.set_footer(text=f'Página {self.index + 1}/{len(self.pages)}')
         self.previous.disabled = self.index == 0
         self.next_page.disabled = self.index == len(self.pages) - 1
@@ -377,23 +452,24 @@ class ServerSelect(discord.ui.Select):
                          options=[discord.SelectOption(label=f'{s} · {t}', value=s) for s, t in SERVERS.items()])
 
     async def callback(self, interaction):
-        await interaction.response.send_modal(TotalModal(self.view.bot, self.values[0]))
+        await interaction.response.send_modal(TotalModal(self.view.bot, self.values[0], target=self.view.target))
 
 
 class CreateView(PrivateView):
-    def __init__(self, bot, owner):
+    def __init__(self, bot, owner, target=None):
         super().__init__(owner, admin=True)
-        self.bot = bot
+        self.bot, self.target = bot, target
         self.add_item(ServerSelect())
 
 
-class TotalModal(SafeModal, title='Jugadores requeridos'):
+class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
     total = discord.ui.TextInput(label='¿Cuántos jugadores necesitas?', placeholder='Ejemplo: 30', max_length=3)
+    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=True, max_length=16)
     deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)', placeholder='Vacío = sin cierre automático', required=False, max_length=16)
 
-    def __init__(self, bot, server):
+    def __init__(self, bot, server, target=None):
         super().__init__()
-        self.bot, self.server = bot, server
+        self.bot, self.server, self.target = bot, server, target
 
     async def on_submit(self, interaction):
         if not is_admin(interaction):
@@ -405,26 +481,28 @@ class TotalModal(SafeModal, title='Jugadores requeridos'):
         if not 1 <= total <= 200:
             raise ValueError('Introduce entre 1 y 200 jugadores.')
         closes_at = parse_deadline(self.deadline.value)
-        view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at)
+        starts_at = parse_deadline(self.start.value, label='la guerra')
+        validate_schedule(starts_at, closes_at, require_start=True)
+        view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at, starts_at, self.target)
         await interaction.response.send_message(f'{self.server} · {SERVERS[self.server]} · {total} jugadores. Ahora configura los cupos por rol.', view=view, ephemeral=True)
 
 
 class CapacityView(PrivateView):
-    def __init__(self, bot, owner, server, total, closes_at=None):
+    def __init__(self, bot, owner, server, total, closes_at=None, starts_at=None, target=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total = bot, server, total
-        self.closes_at = closes_at
+        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
 
     @discord.ui.button(label='Configurar cupos por rol', style=discord.ButtonStyle.primary)
     async def configure(self, interaction, button):
-        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total, self.closes_at))
+        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total, self.closes_at, self.starts_at, self.target))
 
 
 class CapacityModal(SafeModal, title='Cupos por rol'):
-    def __init__(self, bot, server, total, closes_at=None):
+    def __init__(self, bot, server, total, closes_at=None, starts_at=None, target=None):
         super().__init__()
         self.bot, self.server, self.total = bot, server, total
-        self.closes_at = closes_at
+        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
         for role in ROLES:
             self.add_item(discord.ui.TextInput(label=role, placeholder='0 para no asignar cupos', max_length=3))
 
@@ -436,29 +514,48 @@ class CapacityModal(SafeModal, title='Cupos por rol'):
         except ValueError:
             raise ValueError('Todos los cupos deben ser números enteros.') from None
         validate(self.server, self.total, caps)
-        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps, self.closes_at)
-        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': [], 'closes_at': self.closes_at}
-        await interaction.response.send_message('Revisa el anuncio. Se publicará en el canal configurado con /m setup; si aún no hay configuración, se usará este canal.', embed=announcement(preview), view=view, ephemeral=True)
+        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps, self.closes_at, self.starts_at, self.target)
+        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': [], 'closes_at': self.closes_at, 'starts_at': self.starts_at, 'round': self.target[1] if self.target else 1}
+        message = ('Revisa la siguiente guerra. Se actualizará el mismo anuncio al confirmar.' if self.target else
+                   'Revisa el anuncio. Se publicará en el canal configurado con /m setup; si aún no hay configuración, se usará este canal.')
+        await interaction.response.send_message(message, embed=announcement(preview), view=view, ephemeral=True)
 
 
 class PublishView(PrivateView):
-    def __init__(self, bot, owner, server, total, caps, closes_at=None):
+    def __init__(self, bot, owner, server, total, caps, closes_at=None, starts_at=None, target=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total, self.caps = bot, server, total, caps
-        self.closes_at = closes_at
+        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
         self.published = False
         self.lock = asyncio.Lock()
+        if target:
+            self.publish.label = 'Preparar en este anuncio'
 
     @discord.ui.button(label='Publicar anuncio', style=discord.ButtonStyle.success)
     async def publish(self, interaction, button):
+        require_admin(interaction)
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
             if self.published:
                 await feedback(interaction, 'Este anuncio ya fue publicado.')
                 return
+            if self.target:
+                war, number = self.target
+                async with self.bot.war_locks[war]:
+                    await self.bot.store.prepare(war, interaction.guild_id, number, self.server, self.total,
+                                                 self.caps, self.starts_at, self.closes_at)
+                    self.published = True
+                    updated = await self.bot.refresh(war)
+                text = f'Guerra #{number} preparada en el mismo anuncio.'
+                if not updated:
+                    text += ' Actualización del anuncio pendiente.'
+                await interaction.edit_original_response(content=text, embed=None, view=None)
+                self.stop()
+                return
+            validate_schedule(self.starts_at, self.closes_at, require_start=True)
             config = await self.bot.store.settings(interaction.guild_id)
             channel = announcement_channel(interaction.guild, config['channel']) if config else interaction.channel
-            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at)
+            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at, self.starts_at)
             event = await self.bot.store.snapshot(war)
             try:
                 message = await channel.send(embed=announcement(event), view=WarView(self.bot, war), allowed_mentions=discord.AllowedMentions.none())
@@ -488,9 +585,11 @@ class EditWarView(PrivateView):
         event = await self.bot.store.snapshot(self.war)
         if event['guild'] != interaction.guild_id or not event['message']:
             raise ValueError('El anuncio no pertenece a este servidor o no está publicado.')
+        if event['finished']:
+            raise ValueError('Usa Preparar guerra en el anuncio para configurar la siguiente.')
         return event
 
-    @discord.ui.button(label='Cambiar hora de cierre', style=discord.ButtonStyle.primary)
+    @discord.ui.button(label='Cambiar horarios', style=discord.ButtonStyle.primary)
     async def deadline(self, interaction, button):
         await interaction.response.send_modal(EditDeadlineModal(self.bot, await self.event(interaction)))
 
@@ -516,7 +615,8 @@ async def apply_edit(bot, interaction, war, **changes):
                                     allowed_mentions=discord.AllowedMentions.none())
 
 
-class EditDeadlineModal(SafeModal, title='Editar cierre de inscripciones'):
+class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
+    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=False, max_length=16)
     deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)',
                                     placeholder='Vacío = sin cierre automático', required=False, max_length=16)
     reopen = discord.ui.TextInput(label='Reabrir si está cerrada (sí/no)', default='no', max_length=3)
@@ -524,6 +624,9 @@ class EditDeadlineModal(SafeModal, title='Editar cierre de inscripciones'):
     def __init__(self, bot, event):
         super().__init__()
         self.bot, self.war = bot, event['id']
+        self.round_number = event.get('round', 1)
+        if event.get('starts_at') is not None:
+            self.start.default = datetime.fromtimestamp(event['starts_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
         if event.get('closes_at') is not None:
             self.deadline.default = datetime.fromtimestamp(event['closes_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
 
@@ -533,13 +636,15 @@ class EditDeadlineModal(SafeModal, title='Editar cierre de inscripciones'):
         if value not in ('sí', 'si', 'no'):
             raise ValueError('En Reabrir escribe sí o no.')
         await apply_edit(self.bot, interaction, self.war,
-                         closes_at=parse_deadline(self.deadline.value), reopen=value in ('sí', 'si'))
+                         closes_at=parse_deadline(self.deadline.value), reopen=value in ('sí', 'si'),
+                         starts_at=parse_deadline(self.start.value, label='la guerra'), expected_round=self.round_number)
 
 
 class EditCapsModal(SafeModal, title='Editar cupos por rol'):
     def __init__(self, bot, event):
         super().__init__()
         self.bot, self.war = bot, event['id']
+        self.round_number = event.get('round', 1)
         for role in ROLES:
             self.add_item(discord.ui.TextInput(label=role, default=str(event['caps'][role]), max_length=3))
 
@@ -549,7 +654,7 @@ class EditCapsModal(SafeModal, title='Editar cupos por rol'):
             caps = {role: int(item.value) for role, item in zip(ROLES, self.children)}
         except ValueError:
             raise ValueError('Todos los cupos deben ser números enteros.') from None
-        await apply_edit(self.bot, interaction, self.war, caps=caps)
+        await apply_edit(self.bot, interaction, self.war, caps=caps, expected_round=self.round_number)
 
 
 class Machiavelli(commands.Bot):
@@ -567,7 +672,7 @@ class Machiavelli(commands.Bot):
         await self.store.init()
         await self.store.close_due()
         for event in await self.store.wars(include_closed=True):
-            self.add_view(WarView(self, event['id'], is_closed(event)), message_id=event['message'])
+            self.add_view(WarView(self, event['id'], is_closed(event), event['round'], bool(event['finished'])), message_id=event['message'])
             self.dirty.add(event['id'])
         await self.tree.sync()
         guild_id = os.getenv('DISCORD_GUILD_ID')
@@ -593,7 +698,7 @@ class Machiavelli(commands.Bot):
             return False
         try:
             channel = self.get_channel(event['channel']) or await self.fetch_channel(event['channel'])
-            await channel.get_partial_message(event['message']).edit(embed=announcement(event), view=WarView(self, war, is_closed(event)), allowed_mentions=discord.AllowedMentions.none())
+            await channel.get_partial_message(event['message']).edit(embed=announcement(event), view=WarView(self, war, is_closed(event), event['round'], bool(event['finished'])), allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             log.warning('No se pudo actualizar la guerra %s; se reintentará.', war)
             self.dirty.add(war)
@@ -640,8 +745,8 @@ def build_bot(database='data/machiavelli.db'):
     async def create(interaction: discord.Interaction):
         await interaction.response.send_message('Primero, selecciona el servidor. El tier se asigna automáticamente.', view=CreateView(bot, interaction.user.id), ephemeral=True)
 
-    @group.command(name='editar', description='Cambia el cierre y los cupos de un anuncio publicado')
-    @app_commands.describe(numero='Número de guerra que aparece al pie del anuncio')
+    @group.command(name='editar', description='Cambia los horarios y cupos de un anuncio publicado')
+    @app_commands.describe(numero='Número de anuncio que aparece al pie del mensaje')
     @app_commands.check(require_admin)
     async def edit(interaction: discord.Interaction, numero: int):
         event = await bot.store.snapshot(numero)
@@ -663,7 +768,7 @@ def build_bot(database='data/machiavelli.db'):
             raise ValueError('Esta guerra no pertenece a este servidor de Discord.')
         await interaction.response.defer(ephemeral=True)
         async with bot.war_locks[numero]:
-            await bot.store.close(numero, interaction.guild_id)
+            await bot.store.close(numero, interaction.guild_id, expected_round=event['round'])
             updated = await bot.refresh(numero)
         await feedback(interaction, 'Inscripciones cerradas.' + ('' if updated else ' Actualización del anuncio pendiente.'))
 

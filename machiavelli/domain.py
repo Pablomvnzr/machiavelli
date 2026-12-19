@@ -22,13 +22,13 @@ CLASSES = ('Guerrero', 'Ranger', 'Hechicera', 'Gigante', 'Domadora', 'Musa',
 
 
 
-def parse_deadline(value, now=None):
+def parse_deadline(value, now=None, label="cierre"):
     if not value.strip():
         return None
     try:
         local = datetime.strptime(value.strip(), '%d/%m/%Y %H:%M')
     except ValueError:
-        raise ValueError('Usa DD/MM/AAAA HH:MM para el cierre, en hora de Chile, o deja el campo vacío.') from None
+        raise ValueError(f'Usa DD/MM/AAAA HH:MM para {label}, en hora de Chile.') from None
     zone = ZoneInfo('America/Santiago')
     candidates = set()
     for fold in (0, 1):
@@ -40,13 +40,30 @@ def parse_deadline(value, now=None):
         raise ValueError('Esa hora no existe o se repite por el cambio de horario de Chile. Elige otra hora.')
     stamp = candidates.pop()
     if stamp <= (time.time() if now is None else now):
-        raise ValueError('La fecha y hora de cierre deben estar en el futuro.')
+        raise ValueError(f'La fecha y hora de {label} deben estar en el futuro.')
     return stamp
 
 
 def is_closed(event, now=None):
     deadline = event.get('closes_at')
-    return bool(event['closed']) or (deadline is not None and deadline <= (time.time() if now is None else now))
+    return bool(event.get('finished')) or bool(event['closed']) or (deadline is not None and deadline <= (time.time() if now is None else now))
+
+
+
+def validate_schedule(starts_at, closes_at, require_start=False):
+    now = time.time()
+    if require_start and starts_at is None:
+        raise ValueError('Indica la fecha y hora de la guerra.')
+    for value in (starts_at, closes_at):
+        if value is not None and (type(value) is not int or value <= now):
+            raise ValueError('Las fechas deben estar en el futuro.')
+    if starts_at is not None and closes_at is not None and closes_at > starts_at:
+        raise ValueError('El cierre de inscripciones no puede ser posterior al inicio de la guerra.')
+
+
+def check_round(event, expected_round):
+    if expected_round is not None and event['round'] != expected_round:
+        raise ValueError('La guerra cambió. Abre de nuevo las opciones del anuncio actual.')
 
 
 def validate(server, required, caps):
@@ -92,14 +109,21 @@ class Store:
                     id INTEGER PRIMARY KEY, guild INTEGER NOT NULL, channel INTEGER NOT NULL,
                     message INTEGER UNIQUE, server TEXT NOT NULL, required INTEGER NOT NULL,
                     caps TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS war_history (
+                    war INTEGER REFERENCES wars(id), round INTEGER NOT NULL,
+                    finished_at INTEGER NOT NULL, snapshot TEXT NOT NULL,
+                    PRIMARY KEY(war,round));
                 CREATE TABLE IF NOT EXISTS signups (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, war INTEGER REFERENCES wars(id),
                     user INTEGER NOT NULL, role TEXT, class TEXT, status TEXT NOT NULL,
                     UNIQUE(war,user));
             ''')
             columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(wars)')).fetchall()}
-            if 'closes_at' not in columns:
-                await db.execute('ALTER TABLE wars ADD COLUMN closes_at INTEGER')
+            for name, definition in [('closes_at', 'INTEGER'), ('starts_at', 'INTEGER'),
+                                     ('round', 'INTEGER NOT NULL DEFAULT 1'),
+                                     ('finished', 'INTEGER NOT NULL DEFAULT 0')]:
+                if name not in columns:
+                    await db.execute(f'ALTER TABLE wars ADD COLUMN {name} {definition}')
 
     async def settings(self, guild):
         async with self.transaction() as db:
@@ -126,13 +150,14 @@ class Store:
         async with self.transaction() as db:
             await db.execute('INSERT INTO profiles VALUES (?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET family=excluded.family, main=excluded.main', (guild, user, family, main))
 
-    async def create(self, guild, channel, server, required, caps, closes_at=None):
+    async def create(self, guild, channel, server, required, caps, closes_at=None, starts_at=None):
         validate(server, required, caps)
         async with self.transaction() as db:
             if closes_at is not None and (type(closes_at) is not int or closes_at <= time.time()):
                 raise ValueError('La fecha de cierre ya pasó. Crea un nuevo borrador con una hora futura.')
-            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at) VALUES (?,?,?,?,?,?)',
-                                      (guild, channel, server, required, json.dumps(caps), closes_at))
+            validate_schedule(starts_at, closes_at)
+            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at,starts_at) VALUES (?,?,?,?,?,?,?)',
+                                      (guild, channel, server, required, json.dumps(caps), closes_at, starts_at))
             return cursor.lastrowid
 
     async def bind(self, war, message):
@@ -166,7 +191,7 @@ class Store:
             result['signups'] = [dict(r) for r in rows]
             return result
 
-    async def respond(self, war, guild, user, role=None, class_name=None, caller=False):
+    async def respond(self, war, guild, user, role=None, class_name=None, caller=False, expected_round=None):
         if role is not None and role not in ROLES:
             raise ValueError('Rol desconocido.')
         if role == 'CALLER' and not caller:
@@ -175,6 +200,8 @@ class Store:
             raise ValueError('Clase desconocida.')
         async with self.transaction() as db:
             event = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=?', (war, guild))).fetchone()
+            if event:
+                check_round(dict(event), expected_round)
             if not event or is_closed(dict(event)):
                 raise ValueError('Esta guerra no está abierta.')
             profile = await (await db.execute('SELECT * FROM profiles WHERE guild=? AND user=?', (guild, user))).fetchone()
@@ -201,12 +228,15 @@ class Store:
                 await db.execute('UPDATE signups SET status=? WHERE seq=?',
                                  ('yes' if index < caps[name] else 'waiting', row['seq']))
 
-    async def edit(self, war, guild, *, caps=None, closes_at=UNCHANGED, reopen=False):
+    async def edit(self, war, guild, *, caps=None, closes_at=UNCHANGED, reopen=False, starts_at=UNCHANGED, expected_round=None):
         async with self.transaction() as db:
             row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
             if not row:
                 raise ValueError('No se encontró un anuncio publicado de esta guerra en este servidor.')
             event = dict(row)
+            check_round(event, expected_round)
+            if event['finished']:
+                raise ValueError('Esta guerra ya terminó. Usa Preparar guerra en el anuncio.')
             if caps is not None:
                 if set(caps) != set(ROLES) or any(type(n) is not int for n in caps.values()):
                     raise ValueError('Los cupos deben ser números enteros para los cinco roles.')
@@ -216,6 +246,13 @@ class Store:
             if closes_at is not UNCHANGED and deadline is not None:
                 if type(deadline) is not int or deadline <= time.time():
                     raise ValueError('La fecha y hora de cierre deben estar en el futuro.')
+            start = event['starts_at'] if starts_at is UNCHANGED else starts_at
+            if starts_at is not UNCHANGED and start is not None:
+                validate_schedule(start, None)
+            if start is not None and deadline is not None and deadline > start:
+                raise ValueError('El cierre no puede ser posterior al inicio de la guerra.')
+            if starts_at is not UNCHANGED:
+                await db.execute('UPDATE wars SET starts_at=? WHERE id=?', (start, war))
             if reopen and deadline is not None and deadline <= time.time():
                 raise ValueError('Para reabrir, establece una fecha futura o elimina el cierre automático.')
             # Mantener cerrado si venció mientras el formulario estaba abierto,
@@ -228,6 +265,49 @@ class Store:
                 await db.execute('UPDATE wars SET closes_at=? WHERE id=?', (deadline, war))
             await db.execute('UPDATE wars SET closed=? WHERE id=?', (closed, war))
 
-    async def close(self, war, guild):
+    async def finish(self, war, guild, expected_round):
         async with self.transaction() as db:
+            row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
+            if not row:
+                raise ValueError('No se encontró el anuncio en este servidor.')
+            event = dict(row)
+            check_round(event, expected_round)
+            if event['finished']:
+                raise ValueError('Esta guerra ya está finalizada.')
+            event['caps'] = json.loads(event['caps'])
+            entries = await (await db.execute(
+                'SELECT s.*,p.family,p.main FROM signups s JOIN profiles p ON p.user=s.user AND p.guild=? WHERE s.war=? ORDER BY s.seq',
+                (guild, war))).fetchall()
+            event['signups'] = [dict(r) for r in entries]
+            await db.execute('INSERT INTO war_history VALUES (?,?,?,?)',
+                             (war, event['round'], int(time.time()), json.dumps(event)))
+            await db.execute('DELETE FROM signups WHERE war=?', (war,))
+            await db.execute('UPDATE wars SET round=round+1,finished=1,closed=1,starts_at=NULL,closes_at=NULL WHERE id=?', (war,))
+            return event['round'] + 1
+
+    async def prepare(self, war, guild, expected_round, server, required, caps, starts_at, closes_at=None):
+        validate(server, required, caps)
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
+            if not row:
+                raise ValueError('No se encontró el anuncio en este servidor.')
+            event = dict(row)
+            check_round(event, expected_round)
+            if not event['finished']:
+                raise ValueError('Ya hay una guerra preparada en este anuncio.')
+            validate_schedule(starts_at, closes_at, require_start=True)
+            await db.execute('UPDATE wars SET server=?,required=?,caps=?,starts_at=?,closes_at=?,finished=0,closed=0 WHERE id=?',
+                             (server, required, json.dumps(caps), starts_at, closes_at, war))
+
+    async def history(self, war, guild):
+        async with self.transaction() as db:
+            rows = await (await db.execute('SELECT h.snapshot FROM war_history h JOIN wars w ON w.id=h.war WHERE w.id=? AND w.guild=? ORDER BY h.round', (war, guild))).fetchall()
+            return [json.loads(row['snapshot']) for row in rows]
+
+    async def close(self, war, guild, expected_round=None):
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=?', (war, guild))).fetchone()
+            if not row:
+                raise ValueError('No se encontró la guerra en este servidor.')
+            check_round(dict(row), expected_round)
             await db.execute('UPDATE wars SET closed=1 WHERE id=? AND guild=?', (war, guild))

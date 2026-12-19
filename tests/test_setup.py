@@ -112,7 +112,7 @@ def test_publish_routes_only_new_wars(tmp_path):
         await bot.store.configure(1, 20, 30)
         target = channel()
         event = interaction(target)
-        publish = PublishView(bot, 7, 'Ulukita1', 5, caps)
+        publish = PublishView(bot, 7, 'Ulukita1', 5, caps, starts_at=9999999999)
         await publish.publish.callback(event)
         target.send.assert_awaited_once()
         event.channel.send.assert_not_awaited()

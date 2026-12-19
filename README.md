@@ -33,7 +33,7 @@ Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe 
 `/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
-2. Indicar el número de jugadores requeridos (1–200) y, opcionalmente, la fecha y hora de cierre: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). Dejar vacío mantiene el cierre manual. El anuncio muestra la hora local de cada lector mediante las fechas de Discord.
+2. Indicar el número de jugadores requeridos (1–200), la fecha y hora de la guerra (obligatoria) y la fecha y hora de cierre (opcional). Formato: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). Dejar el cierre vacío mantiene el cierre manual. La hora de la guerra aparece en el título, identificada como hora de Chile; en el cuerpo, las fechas de Discord se adaptan a la hora local de cada lector. El cierre no puede ser posterior al inicio de la guerra.
 3. Configurar cupos para CALLER, MAIN BALL, DEFENSA, ARTILLEROS y BANDERA (0–200 cada uno).
 4. Revisar la vista previa y pulsar **Publicar anuncio**, o cancelar.
 
@@ -41,12 +41,23 @@ La suma de cupos debe coincidir con el total requerido. Un rol con cero cupos so
 
 `/nw editar numero:1` abre un panel privado para editar el anuncio cuyo número aparece al pie:
 
-- **Cambiar hora de cierre:** formulario con la fecha actual, en hora de Chile. Dejar vacío elimina el cierre automático. Una guerra cerrada sigue cerrada a menos que el administrador escriba `sí` en **Reabrir si está cerrada**; para reabrir debe elegir una fecha futura o dejar el cierre vacío.
+- **Cambiar horarios:** formulario con la fecha y hora de la guerra y del cierre, en hora de Chile. Dejar el cierre vacío elimina el cierre automático. Una guerra cerrada sigue cerrada a menos que el administrador escriba `sí` en **Reabrir si está cerrada**; para reabrir debe elegir una fecha futura o dejar el cierre vacío.
 - **Cambiar cupos por rol:** formulario con los cinco valores actuales. El total requerido se recalcula como su suma (1–200). Al reducir cupos, los últimos inscritos de ese rol pasan a espera; al aumentarlos, entran los primeros de la cola. Nadie pierde su inscripción, clase ni orden en la cola.
 
 Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje publicado, sin moverlo de canal. Se verifica el permiso Administrador al abrir y al guardar; no se pueden editar guerras de otro servidor. Si Discord falla al actualizar el mensaje, los cambios quedan guardados y se reintenta automáticamente.
 
-`/nw cerrar numero:1` cierra las inscripciones de la guerra cuyo número aparece al pie del anuncio.
+`/nw cerrar numero:1` cierra las inscripciones del **Anuncio #1**, indicado al pie del mensaje. Cerrar las inscripciones no finaliza la guerra ni vacía sus participantes.
+
+### Reutilizar el mismo anuncio
+
+1. Al terminar la guerra, un administrador pulsa **Guerra finalizada** y confirma en un mensaje privado. Cancelar mantiene la guerra intacta.
+2. Se guarda una copia de los horarios, cupos y participantes anteriores en el historial local. Se vacían todas las inscripciones, incluidas espera y ausencias; los perfiles de Familia y clase main permanecen.
+3. El contador del panel avanza una sola vez (Guerra #1 → Guerra #2). El mensaje queda pendiente de preparación, con roles vacíos y el botón **Preparar guerra**.
+4. El administrador pulsa **Preparar guerra** y elige servidor, fecha/hora de guerra, cierre y cupos mediante el mismo asistente. Al confirmar, se actualiza **ese mismo mensaje en ese mismo canal**, con las inscripciones abiertas. No hace falta repetir `/nw crear`.
+
+El número de **Guerra** cuenta las rondas de cada panel; el número de **Anuncio** es fijo y se usa en `/nw editar` y `/nw cerrar`. Varios paneles tienen contadores independientes. Los botones de finalizar y preparar son visibles para todos, pero solo funcionan para usuarios con permiso Administrador. Se comprueba ese permiso nuevamente al confirmar.
+
+El estado pendiente de preparación y el contador sobreviven a reinicios. Los formularios y botones de una ronda anterior no pueden modificar la siguiente. El historial se conserva en la tabla local `war_history`; por ahora no tiene comando de consulta en Discord. Los anuncios existentes empiezan en Guerra #1 y conservan sus inscritos; su hora se puede añadir con `/nw editar`.
 
 ## Reglas de inscripción
 
@@ -55,7 +66,7 @@ Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje pu
 - Los cupos se asignan por orden de inscripción en cada rol; el excedente queda en espera.
 - Cambiar de rol coloca al usuario al final de la cola del nuevo rol. Cambiar solo la clase no altera la prioridad.
 - El contador principal muestra **confirmados / requeridos**; la espera y las ausencias aparecen por separado.
-- Perfiles, guerras, fechas de cierre e inscripciones persisten en SQLite. Al reiniciar se cierran las guerras cuyo plazo venció y se recuperan los botones, incluido Ver lista para guerras cerradas. Las bases anteriores se actualizan sin borrar inscripciones.
+- Perfiles, guerras, horarios, contador e inscripciones persisten en SQLite. Al reiniciar se cierran las guerras cuyo plazo venció y se recuperan los botones, incluido Ver lista para guerras cerradas. Las bases anteriores se actualizan sin borrar inscripciones.
 - Al cumplirse la fecha de cierre se bloquean nuevas inscripciones, cambios de rol/clase y bajas, incluso desde formularios abiertos previamente. El anuncio se actualiza en la siguiente comprobación (cada 10 segundos, sujeto a disponibilidad y límites de Discord). Si el bot está apagado, el cierre se refleja al volver a iniciarlo.
 - Las fechas pasadas, inválidas o ambiguas por cambio de horario se rechazan. También se vuelve a validar la fecha al publicar un borrador.
 - Si Discord impide actualizar un anuncio, la inscripción se conserva y la actualización se reintenta cada 10 segundos.
@@ -86,7 +97,7 @@ La base se crea automáticamente en `data/machiavelli.db`; conservar ese archivo
 python -m pytest -q
 ```
 
-Las pruebas cubren registro, separación entre servidores, restricción CALLER, cupos, espera FIFO, bajas, cambios de rol, clics repetidos, concurrencia, persistencia, cierre y límites de componentes/anuncios de Discord.
+Las pruebas cubren registro, separación entre servidores, restricción CALLER, cupos, espera FIFO, bajas, cambios de rol, clics repetidos, concurrencia, persistencia, cierre, edición, migración, historial, reutilización del mismo anuncio, protección frente a formularios de rondas anteriores y límites de componentes/anuncios de Discord.
 
 Pendiente de validación en un servidor Discord real: publicación, permisos efectivos del canal, interacción de formularios/botones y recuperación de anuncios tras reiniciar. El bot ya se ha conectado al servidor de desarrollo. Las pruebas de interfaz siguen requiriendo interacción manual en Discord.
 

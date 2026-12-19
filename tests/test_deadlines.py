@@ -88,7 +88,7 @@ def test_timer_closes_and_refreshes_and_restores_closed_buttons(tmp_path, monkey
         assert war in restarted.dirty
         views = [v for v in restarted.persistent_views if isinstance(v, WarView)]
         assert len(views) == 1
-        assert all(item.disabled == (not item.custom_id.endswith(':list')) for item in views[0].children)
+        assert all(item.disabled == (not item.custom_id.endswith((':list', ':finish'))) for item in views[0].children)
         await restarted.close()
         await bot.close()
     asyncio.run(scenario())
@@ -131,6 +131,7 @@ def test_wizard_carries_deadline(tmp_path, monkeypatch):
         bot = build_bot(str(tmp_path / 'wizard.sqlite'))
         modal = TotalModal(bot, 'Balenos1')
         modal.total._value = '5'
+        modal.start._value = '20/12/2090 22:00'
         modal.deadline._value = '20/12/2090 21:30'
         i = SimpleNamespace(user=SimpleNamespace(id=1), response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()))
         await modal.on_submit(i)
