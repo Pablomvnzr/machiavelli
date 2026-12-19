@@ -163,3 +163,25 @@ def test_admin_role_name_does_not_matter(tmp_path, role_name):
         assert not is_admin(event)
         await bot.close()
     run(scenario())
+
+
+def test_commands_are_guild_installed_and_setup_lists_text_channels(tmp_path):
+    async def scenario():
+        bot = build_bot(str(tmp_path / 'contexts.sqlite'))
+        for command in bot.tree.get_commands():
+            payload = command.to_dict(bot.tree)
+            assert payload['integration_types'] == [0]
+            assert payload['contexts'] == [0]
+        await bot.store.init()
+        event = interaction(channel())
+        setup = bot.tree.get_command('m').get_command('setup')
+        await setup.callback(event)
+        sent = event.response.send_message.call_args
+        assert sent.kwargs['ephemeral'] is True
+        view = sent.kwargs['view']
+        selectors = [item for item in view.children if isinstance(item, discord.ui.ChannelSelect)]
+        assert len(selectors) == 1
+        assert selectors[0].channel_types == [discord.ChannelType.text]
+        assert '¿En qué canal' in sent.args[0]
+        await bot.close()
+    run(scenario())

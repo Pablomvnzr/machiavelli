@@ -147,7 +147,8 @@ class SetupView(PrivateView):
     def summary(self):
         channel = f'<#{self.channel_id}>' if self.channel_id else 'sin elegir'
         role = f'<@&{self.role_id}>' if self.role_id else 'sin elegir'
-        return (f'**Configuración de Machiavelli para este servidor**\n'
+        return (f'**¿En qué canal se organizarán las guerras de nodos?**\n'
+                'Selecciona un canal de texto en la primera lista y el rol de caller en la segunda.\n'
                 f'Canal de anuncios: {channel}\nRol autorizado como CALLER: {role}\n'
                 'Elige ambos y pulsa Guardar. Puedes repetir /m setup para cambiarlos. '
                 'Los anuncios existentes conservarán su canal.')
@@ -428,7 +429,11 @@ class PublishView(PrivateView):
 
 class Machiavelli(commands.Bot):
     def __init__(self, database):
-        super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default(), allowed_mentions=discord.AllowedMentions.none())
+        super().__init__(
+            command_prefix=commands.when_mentioned, intents=discord.Intents.default(),
+            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False),
+            allowed_installs=app_commands.AppInstallationType(guild=True, user=False))
         self.store = Store(database)
         self.war_locks = defaultdict(asyncio.Lock)
         self.dirty = set()
@@ -521,6 +526,12 @@ def build_bot(database='data/machiavelli.db'):
         await feedback(interaction, 'Inscripciones cerradas.' + ('' if updated else ' Actualización del anuncio pendiente.'))
 
     bot.tree.add_command(group)
+
+    @bot.listen('on_interaction')
+    async def trace_admin_interaction(interaction):
+        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw'):
+            log.warning('Comando administrativo recibido: comando=%s servidor=%s administrador=%s',
+                        interaction.data['name'], interaction.guild_id, interaction.permissions.administrator)
 
     @bot.tree.error
     async def error(interaction, error):
