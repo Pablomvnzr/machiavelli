@@ -150,6 +150,126 @@ class PrivateView(SafeView):
         return True
 
 
+def alliance_summary(names):
+    if not names:
+        return 'No hay una alianza configurada en este servidor.'
+    return '**Alianza informativa**\n' + '\n'.join(
+        f"{index + 1}. {clean(name)}" + (' **(tu gremio)**' if index == 0 else '')
+        for index, name in enumerate(names))
+
+
+class AllyCountModal(SafeModal, title='Configurar alianza'):
+    count = discord.ui.TextInput(label='¿Cuántos gremios? (incluido el tuyo)', placeholder='Entre 2 y 20', max_length=2)
+
+    def __init__(self, bot, current):
+        super().__init__()
+        self.bot, self.current = bot, current
+        if current['names']:
+            self.count.default = str(len(current['names']))
+
+    async def on_submit(self, interaction):
+        require_admin(interaction)
+        try:
+            count = int(self.count.value)
+        except ValueError:
+            raise ValueError('Introduce un número entero entre 2 y 20.') from None
+        if not 2 <= count <= 20:
+            raise ValueError('Indica entre 2 y 20 gremios, incluyendo el tuyo.')
+        view = AllyNamesView(self.bot, interaction.user.id, self.current, count)
+        await interaction.response.send_message(
+            'Ahora ingresa los nombres. El primero será tu propio gremio. Los formularios muestran hasta cinco gremios por vez.',
+            view=view, ephemeral=True)
+
+
+class AllyNamesView(PrivateView):
+    def __init__(self, bot, owner, current, count, names=None):
+        super().__init__(owner, admin=True)
+        self.bot, self.current, self.count = bot, current, count
+        self.names = list(names or [])
+
+    @discord.ui.button(label='Ingresar nombres', style=discord.ButtonStyle.primary)
+    async def names_button(self, interaction, button):
+        require_admin(interaction)
+        await interaction.response.send_modal(AllyNamesModal(self))
+
+
+class AllyNamesModal(SafeModal, title='Nombres de los gremios'):
+    def __init__(self, wizard):
+        super().__init__()
+        self.wizard = wizard
+        for index in range(len(wizard.names), min(len(wizard.names) + 5, wizard.count)):
+            previous = wizard.current['names']
+            self.add_item(discord.ui.TextInput(
+                label='Tu gremio' if index == 0 else f'Gremio {index + 1}',
+                default=previous[index] if index < len(previous) else None, min_length=1, max_length=64))
+
+    async def on_submit(self, interaction):
+        require_admin(interaction)
+        wizard = self.wizard
+        names = wizard.names + [item.value.strip() for item in self.children]
+        if any(not name or '\n' in name or '\r' in name for name in names):
+            raise ValueError('Escribe cada nombre en una sola línea, sin dejarlo vacío.')
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError('Los nombres de los gremios no pueden repetirse.')
+        if len(names) < wizard.count:
+            view = AllyNamesView(wizard.bot, interaction.user.id, wizard.current, wizard.count, names)
+            content = f'Llevas {len(names)}/{wizard.count} gremios. Continúa con los siguientes.'
+        else:
+            view = AllyConfirmView(wizard.bot, interaction.user.id, wizard.current['revision'], names)
+            content = alliance_summary(names) + '\n\nRevisa los nombres y confirma para guardar.'
+        await interaction.response.send_message(content, view=view, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
+class AllyConfirmView(PrivateView):
+    def __init__(self, bot, owner, revision, names, dissolve=False):
+        super().__init__(owner, admin=True)
+        self.bot, self.revision, self.names, self.dissolve = bot, revision, names, dissolve
+        self.lock = asyncio.Lock()
+        self.done = False
+        if dissolve:
+            self.confirm.label = 'Confirmar disolución'
+            self.confirm.style = discord.ButtonStyle.danger
+
+    @discord.ui.button(label='Guardar alianza', style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
+        require_admin(interaction)
+        async with self.lock:
+            if self.done:
+                await feedback(interaction, 'Este formulario ya fue cerrado.')
+                return
+            await self.bot.store.save_alliance(interaction.guild_id, self.names, self.revision, dissolve=self.dissolve)
+            self.done = True
+            await interaction.response.edit_message(
+                content='Alianza disuelta.' if self.dissolve else alliance_summary(self.names) + '\n\nAlianza guardada.',
+                view=None, allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+
+    @discord.ui.button(label='Cancelar')
+    async def cancel(self, interaction, button):
+        async with self.lock:
+            self.done = True
+            await interaction.response.edit_message(content='Operación cancelada.', view=None)
+            self.stop()
+
+
+class AllyManageView(PrivateView):
+    def __init__(self, bot, owner, current):
+        super().__init__(owner, admin=True)
+        self.bot, self.current = bot, current
+
+    @discord.ui.button(label='Editar alianza', style=discord.ButtonStyle.primary)
+    async def edit(self, interaction, button):
+        require_admin(interaction)
+        await interaction.response.send_modal(AllyCountModal(self.bot, self.current))
+
+    @discord.ui.button(label='Disolver alianza', style=discord.ButtonStyle.danger)
+    async def dissolve(self, interaction, button):
+        require_admin(interaction)
+        view = AllyConfirmView(self.bot, interaction.user.id, self.current['revision'], [], dissolve=True)
+        await interaction.response.send_message('¿Confirmas que quieres disolver la alianza de este servidor?', view=view, ephemeral=True)
+
+
 class SetupChannel(discord.ui.ChannelSelect):
     def __init__(self):
         super().__init__(placeholder='Canal para los anuncios de Node War',
@@ -708,6 +828,19 @@ def build_bot(database='data/machiavelli.db'):
         view = ProfileClasses(bot, interaction.user.id, profile['main'] if profile else None)
         await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
+    @bot.tree.command(name='ally', description='Configura o consulta la alianza informativa de este servidor')
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.check(require_admin)
+    async def ally(interaction: discord.Interaction):
+        current = await bot.store.alliance(interaction.guild_id)
+        if not current['names']:
+            await interaction.response.send_modal(AllyCountModal(bot, current))
+        else:
+            await interaction.response.send_message(alliance_summary(current['names']),
+                view=AllyManageView(bot, interaction.user.id, current), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
     management = app_commands.Group(name='m', description='Configura Machiavelli para este servidor',
                                     guild_only=True, default_permissions=discord.Permissions(administrator=True))
 
@@ -758,7 +891,7 @@ def build_bot(database='data/machiavelli.db'):
 
     @bot.listen('on_interaction')
     async def trace_admin_interaction(interaction):
-        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw'):
+        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally'):
             log.warning('Comando administrativo recibido: comando=%s servidor=%s administrador=%s',
                         interaction.data['name'], interaction.guild_id, interaction.permissions.administrator)
 

@@ -17,6 +17,16 @@ Para mantener la compatibilidad con servidores que aún no ejecutaron setup, los
 
 Los comandos se registran globalmente para poder usarlos al instalar Machiavelli en otros servidores. Discord puede tardar en mostrarlos; reiniciar el cliente puede ayudar a renovar la lista.
 
+## Alianza informativa
+
+Cualquier usuario con permiso **Administrador** puede ejecutar `/ally`:
+
+1. Indicar cuántos gremios participan, incluyendo el propio (2–20).
+2. Ingresar sus nombres, con el gremio propio en primer lugar. Se muestran hasta cinco campos por formulario; para cantidades mayores, el asistente ofrece continuar.
+3. Revisar y pulsar **Guardar alianza**. Los nombres deben ser distintos y tener entre 1 y 64 caracteres.
+
+Volver a ejecutar `/ally` muestra la alianza guardada y permite editarla o disolverla con confirmación. El asistente y la consulta son privados para el administrador. La configuración persiste por servidor y no cambia las Node Wars, los cupos, los roles ni las inscripciones. No se publica ningún anuncio automáticamente. Los borradores se guardan solo al confirmar; si otro administrador cambia la alianza mientras tanto, se pide abrir `/ally` nuevamente para evitar sobrescribirlo.
+
 ## Flujo de los integrantes
 
 1. Puedes inscribirte directamente con **Participar**, sin registro previo ni nombre de Familia.

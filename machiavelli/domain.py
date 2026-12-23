@@ -100,6 +100,8 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         async with self.transaction() as db:
             await db.executescript('''
+                CREATE TABLE IF NOT EXISTS alliances (
+                    guild INTEGER PRIMARY KEY, names TEXT NOT NULL, revision INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild INTEGER PRIMARY KEY, channel INTEGER NOT NULL, caller_role INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS profiles (
@@ -132,6 +134,30 @@ class Store:
                                      ('finished', 'INTEGER NOT NULL DEFAULT 0')]:
                 if name not in columns:
                     await db.execute(f'ALTER TABLE wars ADD COLUMN {name} {definition}')
+
+    async def alliance(self, guild):
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT names,revision FROM alliances WHERE guild=?', (guild,))).fetchone()
+            return {'names': json.loads(row['names']), 'revision': row['revision']} if row else {'names': [], 'revision': 0}
+
+    async def save_alliance(self, guild, names, expected_revision, *, dissolve=False):
+        names = [name.strip() for name in names]
+        if dissolve:
+            if names:
+                raise ValueError('La disolución debe dejar la alianza vacía.')
+        elif not 2 <= len(names) <= 20:
+            raise ValueError('Indica entre 2 y 20 gremios, incluyendo el tuyo.')
+        if any(not name or len(name) > 64 or any(c in name for c in '\n\r') for name in names):
+            raise ValueError('Cada nombre debe tener entre 1 y 64 caracteres, en una línea.')
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError('Los nombres de los gremios no pueden repetirse.')
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT revision FROM alliances WHERE guild=?', (guild,))).fetchone()
+            revision = row['revision'] if row else 0
+            if revision != expected_revision:
+                raise ValueError('Otro administrador cambió la alianza. Vuelve a abrir /ally.')
+            await db.execute('INSERT INTO alliances VALUES (?,?,?) ON CONFLICT(guild) DO UPDATE SET names=excluded.names,revision=excluded.revision',
+                             (guild, json.dumps(names), revision + 1))
 
     async def settings(self, guild):
         async with self.transaction() as db:
