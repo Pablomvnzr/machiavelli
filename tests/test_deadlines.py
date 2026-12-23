@@ -34,7 +34,7 @@ def test_exact_deadline_rejects_all_changes_and_survives_restart(tmp_path, monke
         war = await store.create(1, 2, 'Balenos1', 5, dict.fromkeys(ROLES, 1), 1100)
         await store.bind(war, 100)
         for user in (1, 2):
-            await store.register(1, user, 'Familia')
+            await store.register(1, user)
         clock[0] = 1099
         assert await store.respond(war, 1, 1, 'DEFENSA') == 'yes'
         clock[0] = 1100

@@ -16,7 +16,7 @@ async def setup(path, caps=None):
     caps = caps or dict(zip(ROLES, (1, 2, 1, 0, 0)))
     war = await store.create(1, 2, 'Ulukita1', sum(caps.values()), caps)
     for user in range(1, 12):
-        await store.register(1, user, f'Familia{user}')
+        await store.register(1, user)
     return store, war
 
 
@@ -34,12 +34,11 @@ def test_registration(tmp_path):
         store, war = await setup(tmp_path / 'db.sqlite')
         with pytest.raises(ValueError):
             await store.register(1, 50, '   ')
-        with pytest.raises(ValueError):
-            await store.respond(war, 1, 50, 'DEFENSA')
-        await store.register(1, 50, ' MiFamilia ', 'Shai')
-        assert (await store.profile(1, 50))['family'] == 'MiFamilia'
+        assert await store.respond(war, 1, 50, 'DEFENSA') == 'yes'
+        await store.register(1, 50, 'Shai')
+        assert (await store.profile(1, 50))['main'] == 'Shai'
         assert await store.profile(2, 50) is None
-        await store.register(1, 50, 'Nueva', None)
+        await store.register(1, 50, None)
         assert (await store.profile(1, 50))['main'] is None
     run(scenario())
 
@@ -108,7 +107,7 @@ def test_discord_components_and_embed(tmp_path):
         assert len(CapacityModal(bot, 'Balenos1', 30).children) == 5
         signup = SignupView(bot, 1, 5, None)
         assert all(len(c.options) <= 25 for c in signup.children if hasattr(c, 'options'))
-        profile = ProfileClasses(bot, 1, 'Familia', None)
+        profile = ProfileClasses(bot, 1, None)
         assert len(profile.children) == 4
         commands = {c.name: c for c in bot.tree.get_commands()}
         assert set(commands) == {'registro', 'nw', 'm'}
@@ -159,14 +158,14 @@ def test_wizard_publish_and_signup_callbacks(tmp_path, monkeypatch):
         await publish.publish.callback(step3)
         step3.channel.send.assert_awaited_once()
         assert (await bot.store.wars())[0]['message'] == 99
-        await bot.store.register(1, 7, 'Auditore')
+        await bot.store.register(1, 7)
         bot.refresh = AsyncMock(return_value=True)
         signup = ui.SignupView(bot, 7, 1, None)
         signup.role = 'MAIN BALL'
         signup.class_name = 'Shai'
         await signup.confirm.callback(interaction())
         assert (await bot.store.snapshot(1))['signups'][0]['status'] == 'yes'
-        profile = ui.ProfileClasses(bot, 7, 'Auditore', 'Shai')
+        profile = ui.ProfileClasses(bot, 7, 'Shai')
         await profile.clear.callback(interaction())
         assert (await bot.store.profile(1, 7))['main'] is None
         view = ui.WarView(bot, 1)

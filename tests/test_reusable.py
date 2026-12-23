@@ -19,7 +19,7 @@ async def setup(path):
     await store.init()
     war = await store.create(1, 2, 'Balenos1', 5, CAPS, CLOSE, START)
     await store.bind(war, 123)
-    await store.register(1, 7, 'Auditore', 'Shai')
+    await store.register(1, 7, 'Shai')
     await store.respond(war, 1, 7, 'DEFENSA', 'Bruja', expected_round=1)
     return store, war
 
@@ -45,7 +45,7 @@ def test_finish_archives_and_prepare_preserves_message(tmp_path):
         assert pending['starts_at'] is None and pending['closes_at'] is None
         assert await store.history(war, 1) == [original]
         assert await store.history(war, 99) == []
-        assert (await store.profile(1, 7))['family'] == 'Auditore'
+        assert (await store.profile(1, 7))['main'] == 'Shai'
         caps = dict.fromkeys(ROLES, 2)
         await store.prepare(war, 1, 2, 'Ulukita1', 10, caps, START, CLOSE)
         current = await store.snapshot(war)

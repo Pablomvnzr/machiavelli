@@ -103,7 +103,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild INTEGER PRIMARY KEY, channel INTEGER NOT NULL, caller_role INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS profiles (
-                    guild INTEGER, user INTEGER, family TEXT NOT NULL, main TEXT,
+                    guild INTEGER, user INTEGER, main TEXT,
                     PRIMARY KEY(guild,user));
                 CREATE TABLE IF NOT EXISTS wars (
                     id INTEGER PRIMARY KEY, guild INTEGER NOT NULL, channel INTEGER NOT NULL,
@@ -118,6 +118,14 @@ class Store:
                     user INTEGER NOT NULL, role TEXT, class TEXT, status TEXT NOT NULL,
                     UNIQUE(war,user));
             ''')
+            # executescript confirma la transacción previa; migrar de forma atómica.
+            await db.execute('BEGIN IMMEDIATE')
+            profile_columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(profiles)')).fetchall()}
+            if 'family' in profile_columns:
+                await db.execute('CREATE TABLE profiles_without_family (guild INTEGER, user INTEGER, main TEXT, PRIMARY KEY(guild,user))')
+                await db.execute('INSERT INTO profiles_without_family SELECT guild,user,main FROM profiles')
+                await db.execute('DROP TABLE profiles')
+                await db.execute('ALTER TABLE profiles_without_family RENAME TO profiles')
             columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(wars)')).fetchall()}
             for name, definition in [('closes_at', 'INTEGER'), ('starts_at', 'INTEGER'),
                                      ('round', 'INTEGER NOT NULL DEFAULT 1'),
@@ -141,14 +149,11 @@ class Store:
             row = await (await db.execute('SELECT * FROM profiles WHERE guild=? AND user=?', (guild, user))).fetchone()
             return dict(row) if row else None
 
-    async def register(self, guild, user, family, main=None):
-        family = family.strip()
-        if not 1 <= len(family) <= 32 or '\n' in family:
-            raise ValueError('El nombre de Familia debe tener entre 1 y 32 caracteres, en una línea.')
-        if main and main not in CLASSES:
+    async def register(self, guild, user, main=None):
+        if main is not None and main not in CLASSES:
             raise ValueError('Clase desconocida.')
         async with self.transaction() as db:
-            await db.execute('INSERT INTO profiles VALUES (?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET family=excluded.family, main=excluded.main', (guild, user, family, main))
+            await db.execute('INSERT INTO profiles(guild,user,main) VALUES (?,?,?) ON CONFLICT(guild,user) DO UPDATE SET main=excluded.main', (guild, user, main))
 
     async def create(self, guild, channel, server, required, caps, closes_at=None, starts_at=None):
         validate(server, required, caps)
@@ -186,8 +191,8 @@ class Store:
                 raise ValueError('No se encontró esta guerra.')
             result = dict(row)
             result['caps'] = json.loads(result['caps'])
-            rows = await (await db.execute('''SELECT s.*, p.family, p.main FROM signups s
-                JOIN profiles p ON p.user=s.user AND p.guild=? WHERE s.war=? ORDER BY s.seq''', (row['guild'], war))).fetchall()
+            rows = await (await db.execute('''SELECT s.*, p.main FROM signups s
+                LEFT JOIN profiles p ON p.user=s.user AND p.guild=? WHERE s.war=? ORDER BY s.seq''', (row['guild'], war))).fetchall()
             result['signups'] = [dict(r) for r in rows]
             return result
 
@@ -204,9 +209,6 @@ class Store:
                 check_round(dict(event), expected_round)
             if not event or is_closed(dict(event)):
                 raise ValueError('Esta guerra no está abierta.')
-            profile = await (await db.execute('SELECT * FROM profiles WHERE guild=? AND user=?', (guild, user))).fetchone()
-            if not profile:
-                raise ValueError('Primero registra tu nombre de Familia con /registro.')
             old = await (await db.execute('SELECT * FROM signups WHERE war=? AND user=?', (war, user))).fetchone()
             if old and old['role'] == role and old['status'] != 'no':
                 # Cambiar la clase o repetir el clic no altera la prioridad.
@@ -276,7 +278,7 @@ class Store:
                 raise ValueError('Esta guerra ya está finalizada.')
             event['caps'] = json.loads(event['caps'])
             entries = await (await db.execute(
-                'SELECT s.*,p.family,p.main FROM signups s JOIN profiles p ON p.user=s.user AND p.guild=? WHERE s.war=? ORDER BY s.seq',
+                'SELECT s.*,p.main FROM signups s LEFT JOIN profiles p ON p.user=s.user AND p.guild=? WHERE s.war=? ORDER BY s.seq',
                 (guild, war))).fetchall()
             event['signups'] = [dict(r) for r in entries]
             await db.execute('INSERT INTO war_history VALUES (?,?,?,?)',

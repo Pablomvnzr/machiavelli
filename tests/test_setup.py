@@ -39,7 +39,7 @@ def test_settings_persist_and_isolate(tmp_path):
         store = Store(tmp_path / 'db.sqlite')
         await store.init()
         assert await store.settings(1) is None
-        await store.register(1, 10, 'Existing')
+        await store.register(1, 10, 'Shai')
         await store.configure(1, 20, 30)
         await store.configure(2, 21, 31)
         await store.configure(1, 22, 32)
@@ -47,7 +47,7 @@ def test_settings_persist_and_isolate(tmp_path):
         await restarted.init()
         assert (await restarted.settings(1))['channel'] == 22
         assert (await restarted.settings(2))['caller_role'] == 31
-        assert (await restarted.profile(1, 10))['family'] == 'Existing'
+        assert (await restarted.profile(1, 10))['main'] == 'Shai'
     run(scenario())
 
 

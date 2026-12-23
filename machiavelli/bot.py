@@ -225,42 +225,25 @@ def class_selects(view, first_row=0):
 
 
 class ProfileClasses(PrivateView):
-    def __init__(self, bot, owner, family, main):
+    def __init__(self, bot, owner, main=None):
         super().__init__(owner)
-        self.bot, self.family, self.class_name = bot, family, main
+        self.bot, self.class_name = bot, main
         class_selects(self)
 
     def summary(self):
-        return f'Familia **{clean(self.family)}** registrada. Clase main: **{self.class_name or "sin indicar"}**. Puedes elegir una clase y guardarla, o terminar aquí.'
+        return f'Clase main: **{self.class_name or "sin indicar"}**. Es opcional: puedes elegir una clase y guardarla, o participar sin indicar ninguna.'
 
     @discord.ui.button(label='Guardar clase main', row=2, style=discord.ButtonStyle.primary)
     async def save(self, interaction, button):
-        await self.bot.store.register(interaction.guild_id, interaction.user.id, self.family, self.class_name)
+        await self.bot.store.register(interaction.guild_id, interaction.user.id, self.class_name)
         self.bot.dirty.update(e['id'] for e in await self.bot.store.wars() if e['guild'] == interaction.guild_id)
-        await interaction.response.edit_message(content='Perfil guardado. Ya puedes inscribirte en una Node War.', view=None)
+        await interaction.response.edit_message(content='Clase main guardada. Se usará cuando no elijas otra clase para una guerra.', view=None)
         self.stop()
 
     @discord.ui.button(label='Sin clase main', row=2)
     async def clear(self, interaction, button):
         self.class_name = None
         await self.save.callback(interaction)
-
-
-class RegisterModal(SafeModal, title='Registro de Familia'):
-    family = discord.ui.TextInput(label='Nombre de Familia', min_length=1, max_length=32)
-
-    def __init__(self, bot, profile):
-        super().__init__()
-        self.bot, self.profile = bot, profile
-        if profile:
-            self.family.default = profile['family']
-
-    async def on_submit(self, interaction):
-        main = self.profile['main'] if self.profile else None
-        await self.bot.store.register(interaction.guild_id, interaction.user.id, self.family.value, main)
-        self.bot.dirty.update(e['id'] for e in await self.bot.store.wars() if e['guild'] == interaction.guild_id)
-        view = ProfileClasses(self.bot, interaction.user.id, self.family.value.strip(), main)
-        await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
 
 class RoleSelect(discord.ui.Select):
@@ -336,11 +319,8 @@ class WarView(SafeView):
         if is_closed(event):
             raise ValueError('Esta guerra está cerrada.')
         profile = await self.bot.store.profile(interaction.guild_id, interaction.user.id)
-        if not profile:
-            await interaction.response.send_modal(RegisterModal(self.bot, None))
-            return
         current = next((r for r in event['signups'] if r['user'] == interaction.user.id and r['status'] != 'no'), None)
-        view = SignupView(self.bot, interaction.user.id, self.war, profile['main'], current, self.round_number)
+        view = SignupView(self.bot, interaction.user.id, self.war, profile['main'] if profile else None, current, self.round_number)
         await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
     @discord.ui.button(label='No participar', style=discord.ButtonStyle.danger, custom_id='leave', row=0)
@@ -721,10 +701,12 @@ class Machiavelli(commands.Bot):
 def build_bot(database='data/machiavelli.db'):
     bot = Machiavelli(database)
 
-    @bot.tree.command(name='registro', description='Registra o actualiza tu nombre de Familia y clase main')
+    @bot.tree.command(name='registro', description='Elige, cambia o elimina tu clase main opcional')
     @app_commands.guild_only()
     async def register(interaction: discord.Interaction):
-        await interaction.response.send_modal(RegisterModal(bot, await bot.store.profile(interaction.guild_id, interaction.user.id)))
+        profile = await bot.store.profile(interaction.guild_id, interaction.user.id)
+        view = ProfileClasses(bot, interaction.user.id, profile['main'] if profile else None)
+        await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
     management = app_commands.Group(name='m', description='Configura Machiavelli para este servidor',
                                     guild_only=True, default_permissions=discord.Permissions(administrator=True))

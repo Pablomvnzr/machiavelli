@@ -19,14 +19,14 @@ Los comandos se registran globalmente para poder usarlos al instalar Machiavelli
 
 ## Flujo de los integrantes
 
-1. `/registro` abre un formulario que pide **solo el nombre de Familia**.
-2. El nombre queda guardado inmediatamente. Después se puede elegir y guardar una clase main, o dejarla sin indicar. Volver a usar `/registro` permite actualizar el perfil.
-3. En el anuncio, **Participar** abre una selección privada de rol y clase opcional. **Confirmar participación** guarda la inscripción.
-4. **Rol** y **Clase (opcional)** permiten modificar la inscripción. La clase elegida para una guerra no cambia la clase main del perfil; si no se indica, se usa la main disponible.
+1. Puedes inscribirte directamente con **Participar**, sin registro previo ni nombre de Familia.
+2. `/registro` abre una selección privada de **clase main opcional**. Permite elegirla, cambiarla o borrarla con **Sin clase main**.
+3. **Participar** abre una selección privada de rol y clase opcional. **Confirmar participación** guarda la inscripción.
+4. **Rol** y **Clase (opcional)** permiten modificar la inscripción. La clase elegida para una guerra no cambia la clase main del perfil; si no se indica, se usa la main disponible. Si tampoco hay main, se participa sin clase indicada.
 5. **No participar** registra la ausencia, libera el cupo y promueve al primer usuario en espera del mismo rol.
-6. **Ver lista** muestra el listado completo en páginas privadas dentro de Discord; los anuncios largos muestran un resumen. Los confirmados, quienes esperan y quienes no participan aparecen como menciones `@usuario`, sin notificaciones. El nombre de Familia se mantiene en el perfil, pero no se muestra en estas listas.
+6. **Ver lista** muestra el listado completo en páginas privadas dentro de Discord; los anuncios largos muestran un resumen. Los confirmados, quienes esperan y quienes no participan aparecen como menciones `@usuario`, sin notificaciones.
 
-Si alguien pulsa Participar sin perfil, se le ofrece el registro. Después debe volver a pulsar Participar.
+La actualización elimina el campo Familia de los perfiles actuales y conserva las clases main, las inscripciones y la separación por servidor. Los registros históricos de guerras anteriores se mantienen tal como fueron archivados.
 
 ## Flujo de administradores
 
@@ -51,7 +51,7 @@ Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje pu
 ### Reutilizar el mismo anuncio
 
 1. Al terminar la guerra, un administrador pulsa **Guerra finalizada** y confirma en un mensaje privado. Cancelar mantiene la guerra intacta.
-2. Se guarda una copia de los horarios, cupos y participantes anteriores en el historial local. Se vacían todas las inscripciones, incluidas espera y ausencias; los perfiles de Familia y clase main permanecen.
+2. Se guarda una copia de los horarios, cupos y participantes anteriores en el historial local. Se vacían todas las inscripciones, incluidas espera y ausencias; las clases main guardadas permanecen.
 3. El contador del panel avanza una sola vez (Guerra #1 → Guerra #2). El mensaje queda pendiente de preparación, con roles vacíos y el botón **Preparar guerra**.
 4. El administrador pulsa **Preparar guerra** y elige servidor, fecha/hora de guerra, cierre y cupos mediante el mismo asistente. Al confirmar, se actualiza **ese mismo mensaje en ese mismo canal**, con las inscripciones abiertas. No hace falta repetir `/nw crear`.
 

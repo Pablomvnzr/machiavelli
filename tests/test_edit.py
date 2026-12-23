@@ -16,7 +16,7 @@ async def prepare(path):
     war = await store.create(1, 2, 'Balenos1', 5, dict.fromkeys(ROLES, 1))
     await store.bind(war, 123)
     for user in range(1, 5):
-        await store.register(1, user, f'Familia{user}')
+        await store.register(1, user)
         await store.respond(war, 1, user, 'MAIN BALL', class_name='Shai')
     return store, war
 
