@@ -64,6 +64,21 @@ def parse_war_start(value, default_hour=None, now=None):
         raise
 
 
+def parse_war_kind(value):
+    normalized = value.strip().casefold()
+    if normalized in ('node', 'nodewar', 'node war', 'nw'):
+        return 'node'
+    if normalized in ('asedio', 'siege'):
+        return 'siege'
+    raise ValueError('En tipo escribe Node War o Asedio.')
+
+
+def war_end(event):
+    if event.get('starts_at') is None:
+        return None
+    return event['starts_at'] + (7200 if event.get('kind') == 'siege' else 3600)
+
+
 def registration_close(starts_at):
     if starts_at is None:
         return None
@@ -129,6 +144,17 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         async with self.transaction() as db:
             await db.executescript('''
+                CREATE TABLE IF NOT EXISTS participation_config (
+                    guild INTEGER PRIMARY KEY, role INTEGER, revision INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE IF NOT EXISTS participation_roles (
+                    guild INTEGER, user INTEGER, role INTEGER, applied INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(guild,user,role));
+                CREATE TABLE IF NOT EXISTS war_reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, war INTEGER NOT NULL, round INTEGER NOT NULL,
+                    starts_at INTEGER NOT NULL, phase TEXT NOT NULL, batch INTEGER NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'pending', attempted_at INTEGER, message INTEGER,
+                    content TEXT NOT NULL, mentions TEXT NOT NULL,
+                    UNIQUE(war,round,starts_at,phase,batch));
                 CREATE TABLE IF NOT EXISTS info_config (
                     guild INTEGER NOT NULL, section TEXT NOT NULL, data TEXT NOT NULL,
                     revision INTEGER NOT NULL, PRIMARY KEY(guild,section));
@@ -165,7 +191,8 @@ class Store:
             columns = {r['name'] for r in await (await db.execute('PRAGMA table_info(wars)')).fetchall()}
             for name, definition in [('closes_at', 'INTEGER'), ('starts_at', 'INTEGER'),
                                      ('round', 'INTEGER NOT NULL DEFAULT 1'),
-                                     ('finished', 'INTEGER NOT NULL DEFAULT 0')]:
+                                     ('finished', 'INTEGER NOT NULL DEFAULT 0'),
+                                     ('kind', "TEXT NOT NULL DEFAULT 'node'")]:
                 if name not in columns:
                     await db.execute(f'ALTER TABLE wars ADD COLUMN {name} {definition}')
             await db.execute('UPDATE wars SET closes_at=starts_at-1800 WHERE starts_at IS NOT NULL AND finished=0')
@@ -240,16 +267,17 @@ class Store:
         async with self.transaction() as db:
             await db.execute('INSERT INTO profiles(guild,user,main) VALUES (?,?,?) ON CONFLICT(guild,user) DO UPDATE SET main=excluded.main', (guild, user, main))
 
-    async def create(self, guild, channel, server, required, caps, closes_at=None, starts_at=None):
+    async def create(self, guild, channel, server, required, caps, closes_at=None, starts_at=None, kind='node'):
         validate(server, required, caps)
+        kind = parse_war_kind(kind)
         if starts_at is not None:
             closes_at = registration_close(starts_at)
         async with self.transaction() as db:
             if starts_at is None and closes_at is not None and (type(closes_at) is not int or closes_at <= time.time()):
                 raise ValueError('La fecha de cierre ya pasó. Crea un nuevo borrador con una hora futura.')
             validate_schedule(starts_at, closes_at)
-            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at,starts_at,closed) VALUES (?,?,?,?,?,?,?,?)',
-                                      (guild, channel, server, required, json.dumps(caps), closes_at, starts_at, int(closes_at is not None and closes_at <= time.time())))
+            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at,starts_at,closed,kind) VALUES (?,?,?,?,?,?,?,?,?)',
+                                      (guild, channel, server, required, json.dumps(caps), closes_at, starts_at, int(closes_at is not None and closes_at <= time.time()), kind))
             return cursor.lastrowid
 
     async def bind(self, war, message):
@@ -317,7 +345,7 @@ class Store:
                 await db.execute('UPDATE signups SET status=? WHERE seq=?',
                                  ('yes' if index < caps[name] else 'waiting', row['seq']))
 
-    async def edit(self, war, guild, *, caps=None, closes_at=UNCHANGED, reopen=False, starts_at=UNCHANGED, expected_round=None):
+    async def edit(self, war, guild, *, caps=None, closes_at=UNCHANGED, reopen=False, starts_at=UNCHANGED, expected_round=None, kind=UNCHANGED):
         async with self.transaction() as db:
             row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
             if not row:
@@ -326,6 +354,9 @@ class Store:
             check_round(event, expected_round)
             if event['finished']:
                 raise ValueError('Esta guerra ya terminó. Usa Preparar guerra en el anuncio.')
+            if kind is not UNCHANGED:
+                kind = parse_war_kind(kind)
+                await db.execute('UPDATE wars SET kind=? WHERE id=?', (kind, war))
             if caps is not None:
                 if set(caps) != set(ROLES) or any(type(n) is not int for n in caps.values()):
                     raise ValueError('Los cupos deben ser números enteros para los cinco roles.')
@@ -376,8 +407,9 @@ class Store:
             await db.execute('UPDATE wars SET round=round+1,finished=1,closed=1,starts_at=NULL,closes_at=NULL WHERE id=?', (war,))
             return event['round'] + 1
 
-    async def prepare(self, war, guild, expected_round, server, required, caps, starts_at, closes_at=None):
+    async def prepare(self, war, guild, expected_round, server, required, caps, starts_at, closes_at=None, kind='node'):
         validate(server, required, caps)
+        kind = parse_war_kind(kind)
         closes_at = registration_close(starts_at)
         async with self.transaction() as db:
             row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
@@ -388,8 +420,8 @@ class Store:
             if not event['finished']:
                 raise ValueError('Ya hay una guerra preparada en este anuncio.')
             validate_schedule(starts_at, closes_at, require_start=True)
-            await db.execute('UPDATE wars SET server=?,required=?,caps=?,starts_at=?,closes_at=?,finished=0,closed=? WHERE id=?',
-                             (server, required, json.dumps(caps), starts_at, closes_at, int(closes_at <= time.time()), war))
+            await db.execute('UPDATE wars SET server=?,required=?,caps=?,starts_at=?,closes_at=?,finished=0,closed=?,kind=? WHERE id=?',
+                             (server, required, json.dumps(caps), starts_at, closes_at, int(closes_at <= time.time()), kind, war))
 
     async def history(self, war, guild):
         async with self.transaction() as db:

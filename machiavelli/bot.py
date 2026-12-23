@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round, registration_close, parse_war_start
+from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round, registration_close, parse_war_start, parse_war_kind, war_end
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +85,7 @@ def announcement(event):
     entries = event['signups']
     confirmed = sum(r['status'] == 'yes' for r in entries)
     waiting = sum(r['status'] == 'waiting' for r in entries)
-    title = f"Node War #{number} · {event['server']} · {SERVERS[event['server']]}"
+    title = f"{'Asedio' if event.get('kind') == 'siege' else 'Node War'} #{number} · {event['server']} · {SERVERS[event['server']]}"
     if event.get('starts_at') is not None:
         title += ' · ' + datetime.fromtimestamp(event['starts_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M') + ' (Chile)'
     embed = discord.Embed(title=title,
@@ -93,6 +93,7 @@ def announcement(event):
                           color=discord.Color.dark_red() if is_closed(event) else discord.Color.gold())
     if event.get('starts_at') is not None:
         embed.description += f"\nHora de la guerra: <t:{event['starts_at']}:F> (<t:{event['starts_at']}:R>)"
+        embed.description += f"\nRetiro del rol temporal: <t:{war_end(event)}:f>"
     if event.get('closes_at') is not None:
         stamp = event['closes_at']
         embed.description += f'\nCierre automático (30 min antes): <t:{stamp}:F> (<t:{stamp}:R>)'
@@ -317,6 +318,9 @@ class SetupView(PrivateView):
         role = interaction.guild.get_role(self.role_id)
         if role is None or role.is_default() or role.managed:
             raise ValueError('Selecciona un rol existente para personas; no @everyone ni un rol de integración.')
+        participation = await self.bot.participation.db.config(interaction.guild_id)
+        if participation['role'] == self.role_id:
+            raise ValueError('El rol CALLER debe ser distinto del rol temporal elegido con /rolnode.')
         await self.bot.store.configure(interaction.guild_id, self.channel_id, self.role_id)
         await interaction.response.edit_message(
             content=f'Configuración guardada. Los nuevos anuncios irán a <#{self.channel_id}>. '
@@ -402,7 +406,10 @@ class SignupView(PrivateView):
             status = await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id,
                                                   self.role, self.class_name, await self.bot.can_call(interaction), expected_round=self.round_number)
             updated = await self.bot.refresh(self.war)
+        roles_updated = await self.bot.participation.sync_guild(interaction.guild_id)
         message = 'Inscripción confirmada.' if status == 'yes' else 'Quedaste en espera. Entrarás automáticamente cuando haya cupo en tu rol.'
+        if not roles_updated and (await self.bot.participation.db.config(interaction.guild_id))['role']:
+            message += ' La actualización del rol temporal está pendiente.'
         if not updated:
             message += ' El anuncio se actualizará cuando Discord vuelva a permitirlo.'
         await interaction.edit_original_response(content=message, view=None)
@@ -449,6 +456,7 @@ class WarView(SafeView):
         async with self.bot.war_locks[self.war]:
             await self.bot.store.respond(self.war, interaction.guild_id, interaction.user.id, expected_round=self.round_number)
             updated = await self.bot.refresh(self.war)
+        await self.bot.participation.sync_guild(interaction.guild_id)
         await feedback(interaction, 'Registrado: no participas. Tu cupo queda libre.' + ('' if updated else ' Actualización del anuncio pendiente.'))
 
     @discord.ui.button(label='Clase (opcional)', custom_id='class', row=0)
@@ -500,6 +508,7 @@ class FinishView(PrivateView):
         async with self.bot.war_locks[self.war]:
             number = await self.bot.store.finish(self.war, interaction.guild_id, self.round_number)
             updated = await self.bot.refresh(self.war)
+        await self.bot.participation.sync_guild(interaction.guild_id)
         text = f'Guerra finalizada. Inscripciones vacías; siguiente guerra: #{number}.'
         if not updated:
             text += ' Actualización del anuncio pendiente.'
@@ -557,7 +566,10 @@ class ServerSelect(discord.ui.Select):
         if schedule:
             from .info_domain import next_weekly
             next_start = min(next_weekly(day, schedule['hour']) for day in schedule['days'])
-            modal.start.default = datetime.fromtimestamp(next_start, ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
+            next_local = datetime.fromtimestamp(next_start, ZoneInfo('America/Santiago'))
+            modal.start.default = next_local.strftime('%d/%m/%Y %H:%M')
+            if next_local.weekday() == 5:
+                modal.kind.default = 'Asedio'
         await interaction.response.send_modal(modal)
 
 
@@ -574,6 +586,7 @@ async def resolve_war_start(bot, guild, value):
 
 
 class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
+    kind = discord.ui.TextInput(label='Tipo: Node War o Asedio', default='Node War', max_length=8)
     total = discord.ui.TextInput(label='¿Cuántos jugadores necesitas?', placeholder='Ejemplo: 30', max_length=3)
     start = discord.ui.TextInput(label='Guerra: Hoy / Mañana / fecha (Chile)', placeholder='Hoy 21:00; solo Hoy si configuraste /horarios', required=True, max_length=16)
 
@@ -593,26 +606,28 @@ class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
         starts_at = await resolve_war_start(self.bot, interaction.guild_id, self.start.value)
         closes_at = registration_close(starts_at)
         validate_schedule(starts_at, closes_at, require_start=True)
-        view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at, starts_at, self.target)
+        view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at, starts_at, self.target, parse_war_kind(self.kind.value))
         await interaction.response.send_message(f'{self.server} · {SERVERS[self.server]} · {total} jugadores. El cierre será 30 minutos antes de la guerra. Ahora configura los cupos por rol.', view=view, ephemeral=True)
 
 
 class CapacityView(PrivateView):
-    def __init__(self, bot, owner, server, total, closes_at=None, starts_at=None, target=None):
+    def __init__(self, bot, owner, server, total, closes_at=None, starts_at=None, target=None, kind='node'):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total = bot, server, total
         self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
+        self.kind = kind
 
     @discord.ui.button(label='Configurar cupos por rol', style=discord.ButtonStyle.primary)
     async def configure(self, interaction, button):
-        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total, self.closes_at, self.starts_at, self.target))
+        await interaction.response.send_modal(CapacityModal(self.bot, self.server, self.total, self.closes_at, self.starts_at, self.target, self.kind))
 
 
 class CapacityModal(SafeModal, title='Cupos por rol'):
-    def __init__(self, bot, server, total, closes_at=None, starts_at=None, target=None):
+    def __init__(self, bot, server, total, closes_at=None, starts_at=None, target=None, kind='node'):
         super().__init__()
         self.bot, self.server, self.total = bot, server, total
         self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
+        self.kind = kind
         for role in ROLES:
             self.add_item(discord.ui.TextInput(label=role, placeholder='0 para no asignar cupos', max_length=3))
 
@@ -624,18 +639,19 @@ class CapacityModal(SafeModal, title='Cupos por rol'):
         except ValueError:
             raise ValueError('Todos los cupos deben ser números enteros.') from None
         validate(self.server, self.total, caps)
-        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps, self.closes_at, self.starts_at, self.target)
-        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': [], 'closes_at': self.closes_at, 'starts_at': self.starts_at, 'round': self.target[1] if self.target else 1}
+        view = PublishView(self.bot, interaction.user.id, self.server, self.total, caps, self.closes_at, self.starts_at, self.target, self.kind)
+        preview = {'id': 'borrador', 'server': self.server, 'required': self.total, 'caps': caps, 'closed': False, 'signups': [], 'closes_at': self.closes_at, 'starts_at': self.starts_at, 'round': self.target[1] if self.target else 1, 'kind': self.kind}
         message = ('Revisa la siguiente guerra. Se actualizará el mismo anuncio al confirmar.' if self.target else
                    'Revisa el anuncio. Se publicará en el canal configurado con /m setup; si aún no hay configuración, se usará este canal.')
         await interaction.response.send_message(message, embed=announcement(preview), view=view, ephemeral=True)
 
 
 class PublishView(PrivateView):
-    def __init__(self, bot, owner, server, total, caps, closes_at=None, starts_at=None, target=None):
+    def __init__(self, bot, owner, server, total, caps, closes_at=None, starts_at=None, target=None, kind='node'):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total, self.caps = bot, server, total, caps
         self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
+        self.kind = kind
         self.published = False
         self.lock = asyncio.Lock()
         if target:
@@ -653,7 +669,7 @@ class PublishView(PrivateView):
                 war, number = self.target
                 async with self.bot.war_locks[war]:
                     await self.bot.store.prepare(war, interaction.guild_id, number, self.server, self.total,
-                                                 self.caps, self.starts_at, self.closes_at)
+                                                 self.caps, self.starts_at, self.closes_at, kind=self.kind)
                     self.published = True
                     updated = await self.bot.refresh(war)
                 text = f'Guerra #{number} preparada en el mismo anuncio.'
@@ -665,7 +681,7 @@ class PublishView(PrivateView):
             validate_schedule(self.starts_at, self.closes_at, require_start=True)
             config = await self.bot.store.settings(interaction.guild_id)
             channel = announcement_channel(interaction.guild, config['channel']) if config else interaction.channel
-            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at, self.starts_at)
+            war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at, self.starts_at, kind=self.kind)
             event = await self.bot.store.snapshot(war)
             try:
                 message = await channel.send(embed=announcement(event), view=WarView(self.bot, war, is_closed(event)), allowed_mentions=discord.AllowedMentions.none())
@@ -715,6 +731,7 @@ async def apply_edit(bot, interaction, war, **changes):
         await bot.store.edit(war, interaction.guild_id, **changes)
         updated = await bot.refresh(war)
         event = await bot.store.snapshot(war)
+    await bot.participation.sync_guild(interaction.guild_id)
     message = ('Anuncio actualizado.' if updated else
                'Cambios guardados. Discord no permitió actualizar el anuncio; se reintentará automáticamente.')
     if is_closed(event):
@@ -726,6 +743,7 @@ async def apply_edit(bot, interaction, war, **changes):
 
 
 class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
+    kind = discord.ui.TextInput(label='Tipo: Node War o Asedio', default='Node War', max_length=8)
     start = discord.ui.TextInput(label='Guerra: Hoy / Mañana / fecha (Chile)', placeholder='Hoy 21:00; solo Hoy si configuraste /horarios', required=True, max_length=16)
     reopen = discord.ui.TextInput(label='Reabrir si está cerrada (sí/no)', default='no', max_length=3)
 
@@ -733,6 +751,7 @@ class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
         super().__init__()
         self.bot, self.war = bot, event['id']
         self.round_number = event.get('round', 1)
+        self.kind.default = 'Asedio' if event.get('kind') == 'siege' else 'Node War'
         if event.get('starts_at') is not None:
             self.start.default = datetime.fromtimestamp(event['starts_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
 
@@ -742,7 +761,7 @@ class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
         if value not in ('sí', 'si', 'no'):
             raise ValueError('En Reabrir escribe sí o no.')
         await apply_edit(self.bot, interaction, self.war,
-                         reopen=value in ('sí', 'si'),
+                         reopen=value in ('sí', 'si'), kind=parse_war_kind(self.kind.value),
                          starts_at=await resolve_war_start(self.bot, interaction.guild_id, self.start.value), expected_round=self.round_number)
 
 
@@ -775,6 +794,8 @@ class Machiavelli(commands.Bot):
         self.dirty = set()
         from .info import InfoService
         self.info_service = InfoService(self)
+        from .participation import ParticipationService
+        self.participation = ParticipationService(self)
 
     async def setup_hook(self):
         await self.store.init()
@@ -816,6 +837,7 @@ class Machiavelli(commands.Bot):
 
     @tasks.loop(seconds=10)
     async def retry_updates(self):
+        await self.participation.tick()
         self.dirty.update(await self.store.close_due())
         for war in list(self.dirty):
             async with self.war_locks[war]:
@@ -901,7 +923,7 @@ def build_bot(database='data/machiavelli.db'):
 
     @bot.listen('on_interaction')
     async def trace_admin_interaction(interaction):
-        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally', 'info', 'horarios', 'boss', 'guerra'):
+        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally', 'info', 'horarios', 'boss', 'guerra', 'rolnode'):
             log.warning('Comando administrativo recibido: comando=%s servidor=%s administrador=%s',
                         interaction.data['name'], interaction.guild_id, interaction.permissions.administrator)
 
@@ -918,6 +940,8 @@ def build_bot(database='data/machiavelli.db'):
 
     from .info import register_info_commands
     register_info_commands(bot)
+    from .participation import register_participation_commands
+    register_participation_commands(bot)
     return bot
 
 

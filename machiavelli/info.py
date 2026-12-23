@@ -54,8 +54,8 @@ async def info_embed(bot, guild_id, now=None):
     events = [r for r in await bot.store.wars(include_closed=True)
               if r['guild'] == guild_id and not r['finished'] and r['starts_at'] is not None and r['starts_at'] > now]
     events.sort(key=lambda r: r['starts_at'])
-    add_lines(embed, 'Node Wars anunciadas',
-              [f"• [Guerra #{r['round']} · {r['server']}](https://discord.com/channels/{guild_id}/{r['channel']}/{r['message']}) — <t:{r['starts_at']}:f>" for r in events],
+    add_lines(embed, 'Guerras anunciadas',
+              [f"• [{'Asedio' if r.get('kind') == 'siege' else 'Node War'} #{r['round']} · {r['server']}](https://discord.com/channels/{guild_id}/{r['channel']}/{r['message']}) — <t:{r['starts_at']}:f>" for r in events],
               'Sin anuncios futuros preparados.')
     bosses = sections['bosses']
     lines = []

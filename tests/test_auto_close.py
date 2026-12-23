@@ -87,9 +87,9 @@ def test_migration_and_ui_remove_manual_deadline(tmp_path,monkeypatch):
         await bot.store.init()
         event=await bot.store.snapshot(war)
         assert event['closes_at']==700 and event['closed']
-        assert len(TotalModal(bot,'Balenos1').children)==2
+        assert len(TotalModal(bot,'Balenos1').children)==3
         edit=EditDeadlineModal(bot,event)
-        assert len(edit.children)==2 and edit.start.required
+        assert len(edit.children)==3 and edit.start.required
         assert not hasattr(edit,'deadline')
         await bot.close()
     asyncio.run(scenario())

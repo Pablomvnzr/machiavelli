@@ -42,6 +42,23 @@ El calendario semanal no crea anuncios ni modifica sus inscripciones. Al crear o
 
 Los borradores comprueban si otro administrador cambió la misma configuración antes de guardar. Los formularios no modifican el juego ni envían menciones masivas. Si Discord impide actualizar el panel, la configuración se conserva y se reintenta; un panel eliminado se recrea manualmente con `/info`.
 
+## Rol temporal, avisos y ayuda
+
+**`/ayuda`** muestra instrucciones privadas a cualquier integrante. Los administradores ven además los comandos de configuración.
+
+Un administrador ejecuta **`/rolnode`**, selecciona un rol existente (por ejemplo `Participando`) y guarda. El bot necesita **Gestionar roles**, y su rol más alto debe estar por encima del elegido. El rol temporal debe ser exclusivo para esta función, sin asignaciones manuales ni permisos de administración o moderación, y distinto del rol CALLER. El asistente verifica estas condiciones; no crea roles ni modifica sus permisos. La configuración se guarda por servidor.
+
+- Solo reciben el rol los inscritos **confirmados**. Los usuarios en espera no lo reciben hasta conseguir un cupo. Al salir, perder el cupo o finalizar manualmente la guerra, se retira. Si siguen confirmados en otra guerra activa, lo conservan.
+- Al llegar al inicio **+1 hora en Node War** o **+2 horas en Asedio**, se retira automáticamente. Son plazos de limpieza del bot, no información del estado real del juego. La lista y el contador se mantienen hasta pulsar **Guerra finalizada**.
+- Al crear o preparar el anuncio, se elige el tipo **Node War** o **Asedio** en el formulario. `/nw editar` permite cambiarlo junto con la fecha. Los anuncios anteriores se conservan como Node War; deben editarse si eran asedios. El calendario propone Asedio si su siguiente jornada es sábado.
+- Se envían dos avisos en el canal del anuncio: **15 minutos antes** y **al inicio**. Se menciona el rol seleccionado solo si corresponde a los confirmados de esa guerra y se puede mencionar. Si el rol no es mencionable y el bot no tiene permiso para mencionarlo, o si el rol también incluye participantes de otras guerras, se menciona directamente a los confirmados de la guerra correspondiente, sin `@everyone`. Los usuarios pueden tener notificaciones silenciadas en Discord.
+- Para usar la mención del rol, debe ser mencionable o el bot debe tener permiso para mencionarlo en el canal. Los recordatorios necesitan Ver canal y Enviar mensajes. Leer historial permite comprobar un envío cuya respuesta se haya perdido.
+- Cambiar el rol con `/rolnode` retira las asignaciones gestionadas del rol anterior y asigna el nuevo. **Desactivar rol y avisos** pide confirmación, deja de avisar y retira los roles gestionados. No se modifican otros roles del miembro.
+
+Los plazos se revisan cada 10 segundos, sujetos a disponibilidad de Discord y límites de su API. El bot debe estar encendido. Si se reinicia, recupera asignaciones y avisos desde SQLite: retira roles vencidos y no repite avisos ya confirmados. Un aviso previo pendiente solo se recupera antes del inicio; el de inicio se recupera hasta cinco minutos después, sin enviar avisos de guerras ya terminadas. Cuando no puede comprobarse si un aviso llegó, se evita repetir la mención y se registra la incidencia. Los errores de permisos se reintentan; `/rolnode` muestra los problemas de roles pendientes.
+
+Los borradores y anuncios sin hora de inicio no reciben roles ni avisos: se debe definir la fecha con `/nw editar`. Los roles temporales no requieren Presence, Server Members ni Message Content: las operaciones consultan a cada miembro por ID.
+
 ## Flujo de los integrantes
 
 1. Puedes inscribirte directamente con **Participar**, sin registro previo ni nombre de Familia.
@@ -58,7 +75,7 @@ La actualización elimina el campo Familia de los perfiles actuales y conserva l
 `/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
-2. Indicar el número de jugadores requeridos (1–200) y la fecha y hora de la guerra. Puedes escribir **Hoy 21:00**, **Mañana 21:00** o `DD/MM/AAAA HH:MM`. Si configuraste `/horarios`, basta con **Hoy** o **Mañana** para usar la hora común. La fecha se interpreta al enviar el formulario en hora de Chile continental (`America/Santiago`). El cierre se calcula automáticamente **30 minutos antes**, sin campo manual. La hora de la guerra aparece en el título; el cuerpo muestra también el cierre mediante fechas Discord adaptadas a la hora local de cada lector.
+2. Indicar el tipo **Node War** o **Asedio**, el número de jugadores requeridos (1–200) y la fecha y hora de la guerra. Puedes escribir **Hoy 21:00**, **Mañana 21:00** o `DD/MM/AAAA HH:MM`. Si configuraste `/horarios`, basta con **Hoy** o **Mañana** para usar la hora común. La fecha se interpreta al enviar el formulario en hora de Chile continental (`America/Santiago`). El cierre se calcula automáticamente **30 minutos antes**, sin campo manual. La hora de la guerra aparece en el título; el cuerpo muestra también el cierre mediante fechas Discord adaptadas a la hora local de cada lector.
 3. Configurar cupos para CALLER, MAIN BALL, DEFENSA, ARTILLEROS y BANDERA (0–200 cada uno).
 4. Revisar la vista previa y pulsar **Publicar anuncio**, o cancelar.
 
