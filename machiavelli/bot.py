@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round
+from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round, registration_close
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ def announcement(event):
         embed.description += f"\nHora de la guerra: <t:{event['starts_at']}:F> (<t:{event['starts_at']}:R>)"
     if event.get('closes_at') is not None:
         stamp = event['closes_at']
-        embed.description += f'\nCierre de inscripciones: <t:{stamp}:F> (<t:{stamp}:R>)'
+        embed.description += f'\nCierre automático (30 min antes): <t:{stamp}:F> (<t:{stamp}:R>)'
     for role in ROLES:
         rows = [r for r in entries if r['role'] == role]
         yes = [r for r in rows if r['status'] == 'yes']
@@ -571,7 +571,6 @@ class CreateView(PrivateView):
 class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
     total = discord.ui.TextInput(label='¿Cuántos jugadores necesitas?', placeholder='Ejemplo: 30', max_length=3)
     start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=True, max_length=16)
-    deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)', placeholder='Vacío = sin cierre automático', required=False, max_length=16)
 
     def __init__(self, bot, server, target=None):
         super().__init__()
@@ -586,18 +585,18 @@ class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
             raise ValueError('Introduce un número entero.') from None
         if not 1 <= total <= 200:
             raise ValueError('Introduce entre 1 y 200 jugadores.')
-        closes_at = parse_deadline(self.deadline.value)
         starts_at = parse_deadline(self.start.value, label='la guerra')
+        closes_at = registration_close(starts_at)
         validate_schedule(starts_at, closes_at, require_start=True)
         view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at, starts_at, self.target)
-        await interaction.response.send_message(f'{self.server} · {SERVERS[self.server]} · {total} jugadores. Ahora configura los cupos por rol.', view=view, ephemeral=True)
+        await interaction.response.send_message(f'{self.server} · {SERVERS[self.server]} · {total} jugadores. El cierre será 30 minutos antes de la guerra. Ahora configura los cupos por rol.', view=view, ephemeral=True)
 
 
 class CapacityView(PrivateView):
     def __init__(self, bot, owner, server, total, closes_at=None, starts_at=None, target=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total = bot, server, total
-        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
+        self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
 
     @discord.ui.button(label='Configurar cupos por rol', style=discord.ButtonStyle.primary)
     async def configure(self, interaction, button):
@@ -608,7 +607,7 @@ class CapacityModal(SafeModal, title='Cupos por rol'):
     def __init__(self, bot, server, total, closes_at=None, starts_at=None, target=None):
         super().__init__()
         self.bot, self.server, self.total = bot, server, total
-        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
+        self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
         for role in ROLES:
             self.add_item(discord.ui.TextInput(label=role, placeholder='0 para no asignar cupos', max_length=3))
 
@@ -631,7 +630,7 @@ class PublishView(PrivateView):
     def __init__(self, bot, owner, server, total, caps, closes_at=None, starts_at=None, target=None):
         super().__init__(owner, admin=True)
         self.bot, self.server, self.total, self.caps = bot, server, total, caps
-        self.closes_at, self.starts_at, self.target = closes_at, starts_at, target
+        self.closes_at, self.starts_at, self.target = registration_close(starts_at), starts_at, target
         self.published = False
         self.lock = asyncio.Lock()
         if target:
@@ -664,7 +663,7 @@ class PublishView(PrivateView):
             war = await self.bot.store.create(interaction.guild_id, channel.id, self.server, self.total, self.caps, self.closes_at, self.starts_at)
             event = await self.bot.store.snapshot(war)
             try:
-                message = await channel.send(embed=announcement(event), view=WarView(self.bot, war), allowed_mentions=discord.AllowedMentions.none())
+                message = await channel.send(embed=announcement(event), view=WarView(self.bot, war, is_closed(event)), allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException:
                 await self.bot.store.close(war, interaction.guild_id)
                 raise
@@ -722,9 +721,7 @@ async def apply_edit(bot, interaction, war, **changes):
 
 
 class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
-    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=False, max_length=16)
-    deadline = discord.ui.TextInput(label='Cierre: DD/MM/AAAA HH:MM (Chile)',
-                                    placeholder='Vacío = sin cierre automático', required=False, max_length=16)
+    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=True, max_length=16)
     reopen = discord.ui.TextInput(label='Reabrir si está cerrada (sí/no)', default='no', max_length=3)
 
     def __init__(self, bot, event):
@@ -733,8 +730,6 @@ class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
         self.round_number = event.get('round', 1)
         if event.get('starts_at') is not None:
             self.start.default = datetime.fromtimestamp(event['starts_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
-        if event.get('closes_at') is not None:
-            self.deadline.default = datetime.fromtimestamp(event['closes_at'], ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
 
     async def on_submit(self, interaction):
         require_admin(interaction)
@@ -742,7 +737,7 @@ class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
         if value not in ('sí', 'si', 'no'):
             raise ValueError('En Reabrir escribe sí o no.')
         await apply_edit(self.bot, interaction, self.war,
-                         closes_at=parse_deadline(self.deadline.value), reopen=value in ('sí', 'si'),
+                         reopen=value in ('sí', 'si'),
                          starts_at=parse_deadline(self.start.value, label='la guerra'), expected_round=self.round_number)
 
 
@@ -880,8 +875,8 @@ def build_bot(database='data/machiavelli.db'):
         await interaction.response.send_message(
             'Elige qué cambiar. Los formularios muestran los valores actuales. '
             'El total requerido será la suma de los cupos. Al reducir cupos, los últimos inscritos pasan a espera; '
-            'al aumentarlos, entran los primeros de la cola. Cambiar el cierre no reabre una guerra cerrada '
-            'salvo que indiques «sí» en Reabrir.',
+            'al aumentarlos, entran los primeros de la cola. El cierre se calcula 30 minutos antes de la guerra. '
+            'Si estaba cerrada, indica «sí» en Reabrir y elige un inicio a más de 30 minutos.',
             embed=announcement(event), view=EditWarView(bot, interaction.user.id, numero), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 

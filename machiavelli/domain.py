@@ -44,8 +44,16 @@ def parse_deadline(value, now=None, label="cierre"):
     return stamp
 
 
+def registration_close(starts_at):
+    if starts_at is None:
+        return None
+    if type(starts_at) is not int:
+        raise ValueError('La fecha de la guerra debe ser válida.')
+    return starts_at - 30 * 60
+
+
 def is_closed(event, now=None):
-    deadline = event.get('closes_at')
+    deadline = registration_close(event['starts_at']) if event.get('starts_at') is not None else event.get('closes_at')
     return bool(event.get('finished')) or bool(event['closed']) or (deadline is not None and deadline <= (time.time() if now is None else now))
 
 
@@ -55,7 +63,8 @@ def validate_schedule(starts_at, closes_at, require_start=False):
     if require_start and starts_at is None:
         raise ValueError('Indica la fecha y hora de la guerra.')
     for value in (starts_at, closes_at):
-        if value is not None and (type(value) is not int or value <= now):
+        automatic_close = starts_at is not None and value == registration_close(starts_at)
+        if value is not None and (type(value) is not int or (value <= now and not automatic_close)):
             raise ValueError('Las fechas deben estar en el futuro.')
     if starts_at is not None and closes_at is not None and closes_at > starts_at:
         raise ValueError('El cierre de inscripciones no puede ser posterior al inicio de la guerra.')
@@ -139,6 +148,8 @@ class Store:
                                      ('finished', 'INTEGER NOT NULL DEFAULT 0')]:
                 if name not in columns:
                     await db.execute(f'ALTER TABLE wars ADD COLUMN {name} {definition}')
+            await db.execute('UPDATE wars SET closes_at=starts_at-1800 WHERE starts_at IS NOT NULL AND finished=0')
+            await db.execute('UPDATE wars SET closed=1 WHERE closes_at<=? AND finished=0 AND starts_at IS NOT NULL', (time.time(),))
 
     async def info_section(self, guild, section):
         async with self.transaction() as db:
@@ -211,12 +222,14 @@ class Store:
 
     async def create(self, guild, channel, server, required, caps, closes_at=None, starts_at=None):
         validate(server, required, caps)
+        if starts_at is not None:
+            closes_at = registration_close(starts_at)
         async with self.transaction() as db:
-            if closes_at is not None and (type(closes_at) is not int or closes_at <= time.time()):
+            if starts_at is None and closes_at is not None and (type(closes_at) is not int or closes_at <= time.time()):
                 raise ValueError('La fecha de cierre ya pasó. Crea un nuevo borrador con una hora futura.')
             validate_schedule(starts_at, closes_at)
-            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at,starts_at) VALUES (?,?,?,?,?,?,?)',
-                                      (guild, channel, server, required, json.dumps(caps), closes_at, starts_at))
+            cursor = await db.execute('INSERT INTO wars(guild,channel,server,required,caps,closes_at,starts_at,closed) VALUES (?,?,?,?,?,?,?,?)',
+                                      (guild, channel, server, required, json.dumps(caps), closes_at, starts_at, int(closes_at is not None and closes_at <= time.time())))
             return cursor.lastrowid
 
     async def bind(self, war, message):
@@ -298,26 +311,28 @@ class Store:
                     raise ValueError('Los cupos deben ser números enteros para los cinco roles.')
                 required = sum(caps.values())
                 validate(event['server'], required, caps)
-            deadline = event['closes_at'] if closes_at is UNCHANGED else closes_at
-            if closes_at is not UNCHANGED and deadline is not None:
+            start = event['starts_at'] if starts_at is UNCHANGED else starts_at
+            if starts_at is not UNCHANGED:
+                if start is None:
+                    raise ValueError('La guerra debe tener una fecha y hora para calcular su cierre.')
+                validate_schedule(start, None)
+            deadline = registration_close(start) if start is not None else (event['closes_at'] if closes_at is UNCHANGED else closes_at)
+            if start is None and closes_at is not UNCHANGED and deadline is not None:
                 if type(deadline) is not int or deadline <= time.time():
                     raise ValueError('La fecha y hora de cierre deben estar en el futuro.')
-            start = event['starts_at'] if starts_at is UNCHANGED else starts_at
-            if starts_at is not UNCHANGED and start is not None:
-                validate_schedule(start, None)
-            if start is not None and deadline is not None and deadline > start:
-                raise ValueError('El cierre no puede ser posterior al inicio de la guerra.')
+            if reopen and deadline is not None and deadline <= time.time():
+                raise ValueError('Para reabrir, la guerra debe comenzar dentro de más de 30 minutos.')
+            # Un cierre previo requiere reapertura explícita; adelantar la guerra
+            # hasta su ventana de cierre bloquea inmediatamente las inscripciones.
+            closed = 0 if reopen else int(is_closed(event))
+            if deadline is not None and deadline <= time.time():
+                closed = 1
             if starts_at is not UNCHANGED:
                 await db.execute('UPDATE wars SET starts_at=? WHERE id=?', (start, war))
-            if reopen and deadline is not None and deadline <= time.time():
-                raise ValueError('Para reabrir, establece una fecha futura o elimina el cierre automático.')
-            # Mantener cerrado si venció mientras el formulario estaba abierto,
-            # salvo que el administrador pida explícitamente reabrir.
-            closed = 0 if reopen else int(is_closed(event))
             if caps is not None:
                 await db.execute('UPDATE wars SET caps=?,required=? WHERE id=?', (json.dumps(caps), required, war))
                 await self.rebalance(db, war, caps)
-            if closes_at is not UNCHANGED:
+            if closes_at is not UNCHANGED or start is not None:
                 await db.execute('UPDATE wars SET closes_at=? WHERE id=?', (deadline, war))
             await db.execute('UPDATE wars SET closed=? WHERE id=?', (closed, war))
 
@@ -343,6 +358,7 @@ class Store:
 
     async def prepare(self, war, guild, expected_round, server, required, caps, starts_at, closes_at=None):
         validate(server, required, caps)
+        closes_at = registration_close(starts_at)
         async with self.transaction() as db:
             row = await (await db.execute('SELECT * FROM wars WHERE id=? AND guild=? AND message IS NOT NULL', (war, guild))).fetchone()
             if not row:
@@ -352,8 +368,8 @@ class Store:
             if not event['finished']:
                 raise ValueError('Ya hay una guerra preparada en este anuncio.')
             validate_schedule(starts_at, closes_at, require_start=True)
-            await db.execute('UPDATE wars SET server=?,required=?,caps=?,starts_at=?,closes_at=?,finished=0,closed=0 WHERE id=?',
-                             (server, required, json.dumps(caps), starts_at, closes_at, war))
+            await db.execute('UPDATE wars SET server=?,required=?,caps=?,starts_at=?,closes_at=?,finished=0,closed=? WHERE id=?',
+                             (server, required, json.dumps(caps), starts_at, closes_at, int(closes_at <= time.time()), war))
 
     async def history(self, war, guild):
         async with self.transaction() as db:

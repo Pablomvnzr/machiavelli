@@ -90,7 +90,7 @@ def test_schedule_validation_and_automatic_close_does_not_finish(tmp_path, monke
         store, war = await setup(tmp_path / 'db.sqlite')
         before = await store.snapshot(war)
         with pytest.raises(ValueError):
-            await store.edit(war, 1, starts_at=CLOSE-60, expected_round=1)
+            await store.edit(war, 1, starts_at=1, expected_round=1)
         assert await store.snapshot(war) == before
         monkeypatch.setattr(domain, 'time', SimpleNamespace(time=lambda: CLOSE))
         assert await store.close_due() == [war]
@@ -100,7 +100,7 @@ def test_schedule_validation_and_automatic_close_does_not_finish(tmp_path, monke
         assert await store.history(war, 1) == []
         await store.finish(war, 1, 1)
         pending = await store.snapshot(war)
-        for start, end in [(None, None), (CLOSE-1, None), (START, START+60)]:
+        for start, end in [(None, None), (CLOSE-1, None)]:
             with pytest.raises(ValueError):
                 await store.prepare(war, 1, 2, 'Ulukita1', 5, CAPS, start, end)
             assert await store.snapshot(war) == pending
@@ -164,7 +164,6 @@ def test_reusable_wizard_edits_existing_message_and_checks_admin(tmp_path):
         total = i.response.send_modal.call_args.args[0]
         total.total._value = '5'
         total.start._value = '20/12/2090 22:00'
-        total.deadline._value = '20/12/2090 21:30'
         await total.on_submit(i)
         capacities = i.response.send_message.call_args.kwargs['view']
         await capacities.configure.callback(i)

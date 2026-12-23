@@ -58,7 +58,7 @@ La actualización elimina el campo Familia de los perfiles actuales y conserva l
 `/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
-2. Indicar el número de jugadores requeridos (1–200), la fecha y hora de la guerra (obligatoria) y la fecha y hora de cierre (opcional). Formato: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). Dejar el cierre vacío mantiene el cierre manual. La hora de la guerra aparece en el título, identificada como hora de Chile; en el cuerpo, las fechas de Discord se adaptan a la hora local de cada lector. El cierre no puede ser posterior al inicio de la guerra.
+2. Indicar el número de jugadores requeridos (1–200) y la fecha y hora de la guerra. Formato: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). El cierre se calcula automáticamente **30 minutos antes**, sin campo manual. La hora de la guerra aparece en el título; el cuerpo muestra también el cierre mediante fechas Discord adaptadas a la hora local de cada lector.
 3. Configurar cupos para CALLER, MAIN BALL, DEFENSA, ARTILLEROS y BANDERA (0–200 cada uno).
 4. Revisar la vista previa y pulsar **Publicar anuncio**, o cancelar.
 
@@ -66,7 +66,7 @@ La suma de cupos debe coincidir con el total requerido. Un rol con cero cupos so
 
 `/nw editar numero:1` abre un panel privado para editar el anuncio cuyo número aparece al pie:
 
-- **Cambiar horarios:** formulario con la fecha y hora de la guerra y del cierre, en hora de Chile. Dejar el cierre vacío elimina el cierre automático. Una guerra cerrada sigue cerrada a menos que el administrador escriba `sí` en **Reabrir si está cerrada**; para reabrir debe elegir una fecha futura o dejar el cierre vacío.
+- **Cambiar horarios:** formulario con la fecha y hora de la guerra, en hora de Chile. Cambiarla recalcula el cierre a 30 minutos antes. Una guerra cerrada sigue cerrada a menos que el administrador escriba `sí` en **Reabrir si está cerrada**; para reabrir, el nuevo inicio debe quedar a más de 30 minutos. No se puede quitar ni extender el cierre por separado.
 - **Cambiar cupos por rol:** formulario con los cinco valores actuales. El total requerido se recalcula como su suma (1–200). Al reducir cupos, los últimos inscritos de ese rol pasan a espera; al aumentarlos, entran los primeros de la cola. Nadie pierde su inscripción, clase ni orden en la cola.
 
 Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje publicado, sin moverlo de canal. Se verifica el permiso Administrador al abrir y al guardar; no se pueden editar guerras de otro servidor. Si Discord falla al actualizar el mensaje, los cambios quedan guardados y se reintenta automáticamente.
@@ -78,7 +78,7 @@ Cada formulario guarda solo los campos que edita y actualiza el mismo mensaje pu
 1. Al terminar la guerra, un administrador pulsa **Guerra finalizada** y confirma en un mensaje privado. Cancelar mantiene la guerra intacta.
 2. Se guarda una copia de los horarios, cupos y participantes anteriores en el historial local. Se vacían todas las inscripciones, incluidas espera y ausencias; las clases main guardadas permanecen.
 3. El contador del panel avanza una sola vez (Guerra #1 → Guerra #2). El mensaje queda pendiente de preparación, con roles vacíos y el botón **Preparar guerra**.
-4. El administrador pulsa **Preparar guerra** y elige servidor, fecha/hora de guerra, cierre y cupos mediante el mismo asistente. Al confirmar, se actualiza **ese mismo mensaje en ese mismo canal**, con las inscripciones abiertas. No hace falta repetir `/nw crear`.
+4. El administrador pulsa **Preparar guerra** y elige servidor, fecha/hora de guerra y cupos (el cierre se calcula automáticamente) mediante el mismo asistente. Al confirmar, se actualiza **ese mismo mensaje en ese mismo canal**, con las inscripciones abiertas si aún no llegó el cierre. No hace falta repetir `/nw crear`.
 
 El número de **Guerra** cuenta las rondas de cada panel; el número de **Anuncio** es fijo y se usa en `/nw editar` y `/nw cerrar`. Varios paneles tienen contadores independientes. Los botones de finalizar y preparar son visibles para todos, pero solo funcionan para usuarios con permiso Administrador. Se comprueba ese permiso nuevamente al confirmar.
 
@@ -92,6 +92,7 @@ El estado pendiente de preparación y el contador sobreviven a reinicios. Los fo
 - Cambiar de rol coloca al usuario al final de la cola del nuevo rol. Cambiar solo la clase no altera la prioridad.
 - El contador principal muestra **confirmados / requeridos**; la espera y las ausencias aparecen por separado.
 - Perfiles, guerras, horarios, contador e inscripciones persisten en SQLite. Al reiniciar se cierran las guerras cuyo plazo venció y se recuperan los botones, incluido Ver lista para guerras cerradas. Las bases anteriores se actualizan sin borrar inscripciones.
+- El cierre siempre es `inicio − 30 minutos`, incluso si cae el día anterior. Si se crea, prepara o adelanta una guerra hasta quedar a 30 minutos o menos, las inscripciones ya quedan cerradas. Los anuncios anteriores con fecha de inicio se adaptan automáticamente; si un anuncio antiguo aún no tiene fecha, hay que añadirla con `/nw editar`.
 - Al cumplirse la fecha de cierre se bloquean nuevas inscripciones, cambios de rol/clase y bajas, incluso desde formularios abiertos previamente. El anuncio se actualiza en la siguiente comprobación (cada 10 segundos, sujeto a disponibilidad y límites de Discord). Si el bot está apagado, el cierre se refleja al volver a iniciarlo.
 - Las fechas pasadas, inválidas o ambiguas por cambio de horario se rechazan. También se vuelve a validar la fecha al publicar un borrador.
 - Si Discord impide actualizar un anuncio, la inscripción se conserva y la actualización se reintenta cada 10 segundos.

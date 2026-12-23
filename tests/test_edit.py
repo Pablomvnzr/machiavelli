@@ -109,7 +109,6 @@ def test_edit_forms_permissions_and_runtime_refresh(tmp_path):
         assert (await bot.store.snapshot(war))['required'] == 10
         assert interaction.followup.send.call_args.kwargs['allowed_mentions'].users is False
         deadline = EditDeadlineModal(bot, event)
-        deadline.deadline._value = ''
         deadline.reopen._value = 'quizás'
         with pytest.raises(ValueError):
             await deadline.on_submit(interaction)
