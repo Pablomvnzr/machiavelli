@@ -129,10 +129,11 @@ def test_wizard_carries_deadline(tmp_path, monkeypatch):
     async def scenario():
         monkeypatch.setattr(ui, 'is_admin', lambda i: True)
         bot = build_bot(str(tmp_path / 'wizard.sqlite'))
+        await bot.store.init()
         modal = TotalModal(bot, 'Balenos1')
         modal.total._value = '5'
         modal.start._value = '20/12/2090 22:00'
-        i = SimpleNamespace(user=SimpleNamespace(id=1), response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()))
+        i = SimpleNamespace(guild_id=1, user=SimpleNamespace(id=1), response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()))
         await modal.on_submit(i)
         capacity = i.response.send_message.call_args.kwargs['view']
         assert capacity.closes_at == parse_deadline('20/12/2090 21:30')

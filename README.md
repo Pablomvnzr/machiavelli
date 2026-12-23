@@ -58,7 +58,7 @@ La actualización elimina el campo Familia de los perfiles actuales y conserva l
 `/nw crear` inicia un asistente privado. El anuncio se publicará en el canal elegido con `/m setup` (o en el canal actual si aún no hay configuración):
 
 1. Seleccionar servidor: Balenos1/Serendia1 → T1; Edania1/Valencia1 → T2; Ulukita1/Calpheon1 → T3.
-2. Indicar el número de jugadores requeridos (1–200) y la fecha y hora de la guerra. Formato: `DD/MM/AAAA HH:MM`, en hora de Chile continental (`America/Santiago`). El cierre se calcula automáticamente **30 minutos antes**, sin campo manual. La hora de la guerra aparece en el título; el cuerpo muestra también el cierre mediante fechas Discord adaptadas a la hora local de cada lector.
+2. Indicar el número de jugadores requeridos (1–200) y la fecha y hora de la guerra. Puedes escribir **Hoy 21:00**, **Mañana 21:00** o `DD/MM/AAAA HH:MM`. Si configuraste `/horarios`, basta con **Hoy** o **Mañana** para usar la hora común. La fecha se interpreta al enviar el formulario en hora de Chile continental (`America/Santiago`). El cierre se calcula automáticamente **30 minutos antes**, sin campo manual. La hora de la guerra aparece en el título; el cuerpo muestra también el cierre mediante fechas Discord adaptadas a la hora local de cada lector.
 3. Configurar cupos para CALLER, MAIN BALL, DEFENSA, ARTILLEROS y BANDERA (0–200 cada uno).
 4. Revisar la vista previa y pulsar **Publicar anuncio**, o cancelar.
 

@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round, registration_close
+from .domain import CLASSES, ROLES, SERVERS, Store, validate, parse_deadline, is_closed, validate_schedule, check_round, registration_close, parse_war_start
 
 log = logging.getLogger(__name__)
 
@@ -568,9 +568,14 @@ class CreateView(PrivateView):
         self.add_item(ServerSelect())
 
 
+async def resolve_war_start(bot, guild, value):
+    schedule = (await bot.store.info_section(guild, 'schedule'))['data']
+    return parse_war_start(value, default_hour=schedule['hour'] if schedule else None)
+
+
 class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
     total = discord.ui.TextInput(label='¿Cuántos jugadores necesitas?', placeholder='Ejemplo: 30', max_length=3)
-    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=True, max_length=16)
+    start = discord.ui.TextInput(label='Guerra: Hoy / Mañana / fecha (Chile)', placeholder='Hoy 21:00; solo Hoy si configuraste /horarios', required=True, max_length=16)
 
     def __init__(self, bot, server, target=None):
         super().__init__()
@@ -585,7 +590,7 @@ class TotalModal(SafeModal, title='Fecha y jugadores de la guerra'):
             raise ValueError('Introduce un número entero.') from None
         if not 1 <= total <= 200:
             raise ValueError('Introduce entre 1 y 200 jugadores.')
-        starts_at = parse_deadline(self.start.value, label='la guerra')
+        starts_at = await resolve_war_start(self.bot, interaction.guild_id, self.start.value)
         closes_at = registration_close(starts_at)
         validate_schedule(starts_at, closes_at, require_start=True)
         view = CapacityView(self.bot, interaction.user.id, self.server, total, closes_at, starts_at, self.target)
@@ -721,7 +726,7 @@ async def apply_edit(bot, interaction, war, **changes):
 
 
 class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
-    start = discord.ui.TextInput(label='Guerra: DD/MM/AAAA HH:MM (Chile)', required=True, max_length=16)
+    start = discord.ui.TextInput(label='Guerra: Hoy / Mañana / fecha (Chile)', placeholder='Hoy 21:00; solo Hoy si configuraste /horarios', required=True, max_length=16)
     reopen = discord.ui.TextInput(label='Reabrir si está cerrada (sí/no)', default='no', max_length=3)
 
     def __init__(self, bot, event):
@@ -738,7 +743,7 @@ class EditDeadlineModal(SafeModal, title='Editar horarios de la guerra'):
             raise ValueError('En Reabrir escribe sí o no.')
         await apply_edit(self.bot, interaction, self.war,
                          reopen=value in ('sí', 'si'),
-                         starts_at=parse_deadline(self.start.value, label='la guerra'), expected_round=self.round_number)
+                         starts_at=await resolve_war_start(self.bot, interaction.guild_id, self.start.value), expected_round=self.round_number)
 
 
 class EditCapsModal(SafeModal, title='Editar cupos por rol'):

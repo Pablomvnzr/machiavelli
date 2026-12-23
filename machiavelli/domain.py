@@ -1,7 +1,7 @@
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -42,6 +42,26 @@ def parse_deadline(value, now=None, label="cierre"):
     if stamp <= (time.time() if now is None else now):
         raise ValueError(f'La fecha y hora de {label} deben estar en el futuro.')
     return stamp
+
+
+def parse_war_start(value, default_hour=None, now=None):
+    text = value.strip()
+    parts = text.split(maxsplit=1)
+    if parts and parts[0].casefold() in ('hoy', 'mañana', 'manana'):
+        reference = time.time() if now is None else now
+        today = datetime.fromtimestamp(reference, ZoneInfo('America/Santiago')).date()
+        date = today + timedelta(days=0 if parts[0].casefold() == 'hoy' else 1)
+        hour = parts[1].strip() if len(parts) == 2 else default_hour
+        if not hour:
+            raise ValueError('Indica la hora, por ejemplo Hoy 21:00, o configura /horarios para escribir solo Hoy o Mañana.')
+        text = f"{date.strftime('%d/%m/%Y')} {hour}"
+        now = reference
+    try:
+        return parse_deadline(text, now=now, label='la guerra')
+    except ValueError as error:
+        if str(error).startswith('Usa DD/MM'):
+            raise ValueError('Usa Hoy 21:00, Mañana 21:00 o DD/MM/AAAA HH:MM, en hora de Chile.') from None
+        raise
 
 
 def registration_close(starts_at):
