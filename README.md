@@ -27,6 +27,21 @@ Cualquier usuario con permiso **Administrador** puede ejecutar `/ally`:
 
 Volver a ejecutar `/ally` muestra la alianza guardada y permite editarla o disolverla con confirmación. El asistente y la consulta son privados para el administrador. La configuración persiste por servidor y no cambia las Node Wars, los cupos, los roles ni las inscripciones. No se publica ningún anuncio automáticamente. Los borradores se guardan solo al confirmar; si otro administrador cambia la alianza mientras tanto, se pide abrir `/ally` nuevamente para evitar sobrescribirlo.
 
+## Panel de información y calendario
+
+Los comandos `/info`, `/guerra`, `/horarios` y `/boss` requieren permiso **Administrador**, independientemente del nombre del rol. La configuración es independiente para cada servidor.
+
+- **`/info`**: ejecutarlo en el canal de texto donde se quiere el panel (cualquier nombre). Abre una vista previa privada; **Editar introducción** permite escribir hasta 700 caracteres y **Publicar / actualizar panel** publica el mensaje para todos. Si ya existe un panel, se actualiza el mismo mensaje en su canal original. Si se eliminó, se puede recrear ejecutando `/info` en el canal elegido. No necesita llamarse «información».
+- **`/guerra`**: indica entre 0 y 20 gremios enemigos. Para cada uno se introduce `Nombre | horas restantes` (por ejemplo `Rival | 48`, o `Rival | 1.5`); cada guerra tiene su propio vencimiento, hasta un año. Hay vista previa y confirmación antes de reemplazar la lista. Indicar 0 pide confirmar que se quiten todas. Al vencer el plazo, deja de aparecer como guerra activa. Esto es un registro informativo, no declara ni termina guerras dentro del juego.
+- **`/horarios`**: selecciona los días habituales y una única hora `HH:MM` para todos. El sábado, si se selecciona, se muestra como **Asedio**. Guarda la configuración una vez y vuelve a usar el comando cuando cambie. La hora se interpreta en `America/Santiago` y respeta sus cambios de horario; las fechas Discord se adaptan a cada lector. También se puede quitar el calendario con confirmación.
+- **`/boss`**: indica la primera jornada como `viernes 21:00`, y opcionalmente otra jornada en un día distinto con su propia hora. Si la segunda queda vacía, se muestran dos rondas seguidas el mismo día; con dos días, se muestra una ronda por día. Escribe los nombres de los bosses, uno por línea, en el orden de cada ronda (hasta 10). Cada ronda recorre la lista completa; así cada boss tiene dos ejecuciones semanales. Se puede editar o quitar la programación con confirmación.
+
+El panel incluye introducción, alianza de `/ally`, guerras activas con vencimientos, próximas jornadas semanales, enlaces a Node Wars futuras anunciadas y bosses con su orden. Los cambios se reflejan automáticamente, con comprobación cada 10 segundos; solo se edita el mensaje si cambió su contenido. Los contadores relativos son fechas de Discord. Los datos y el vínculo al mensaje sobreviven a reinicios. Las listas excepcionalmente largas se resumen para respetar los límites de Discord.
+
+El calendario semanal no crea anuncios ni modifica sus inscripciones. Al crear o preparar una Node War, el formulario ofrece por defecto la próxima jornada y la hora del calendario; el administrador puede ajustar esa fecha para una excepción. Los anuncios ya publicados conservan su hora y pueden editarse con `/nw editar`.
+
+Los borradores comprueban si otro administrador cambió la misma configuración antes de guardar. Los formularios no modifican el juego ni envían menciones masivas. Si Discord impide actualizar el panel, la configuración se conserva y se reintenta; un panel eliminado se recrea manualmente con `/info`.
+
 ## Flujo de los integrantes
 
 1. Puedes inscribirte directamente con **Participar**, sin registro previo ni nombre de Familia.

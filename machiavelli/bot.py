@@ -552,7 +552,13 @@ class ServerSelect(discord.ui.Select):
                          options=[discord.SelectOption(label=f'{s} · {t}', value=s) for s, t in SERVERS.items()])
 
     async def callback(self, interaction):
-        await interaction.response.send_modal(TotalModal(self.view.bot, self.values[0], target=self.view.target))
+        modal = TotalModal(self.view.bot, self.values[0], target=self.view.target)
+        schedule = (await self.view.bot.store.info_section(interaction.guild_id, 'schedule'))['data']
+        if schedule:
+            from .info_domain import next_weekly
+            next_start = min(next_weekly(day, schedule['hour']) for day in schedule['days'])
+            modal.start.default = datetime.fromtimestamp(next_start, ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M')
+        await interaction.response.send_modal(modal)
 
 
 class CreateView(PrivateView):
@@ -767,6 +773,8 @@ class Machiavelli(commands.Bot):
         self.store = Store(database)
         self.war_locks = defaultdict(asyncio.Lock)
         self.dirty = set()
+        from .info import InfoService
+        self.info_service = InfoService(self)
 
     async def setup_hook(self):
         await self.store.init()
@@ -812,6 +820,8 @@ class Machiavelli(commands.Bot):
         for war in list(self.dirty):
             async with self.war_locks[war]:
                 await self.refresh(war)
+
+        await self.info_service.refresh_all()
 
     @retry_updates.before_loop
     async def before_retry(self):
@@ -891,7 +901,7 @@ def build_bot(database='data/machiavelli.db'):
 
     @bot.listen('on_interaction')
     async def trace_admin_interaction(interaction):
-        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally'):
+        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally', 'info', 'horarios', 'boss', 'guerra'):
             log.warning('Comando administrativo recibido: comando=%s servidor=%s administrador=%s',
                         interaction.data['name'], interaction.guild_id, interaction.permissions.administrator)
 
@@ -906,6 +916,8 @@ def build_bot(database='data/machiavelli.db'):
             log.exception('Error en comando', exc_info=error)
             await feedback(interaction, 'No se pudo completar el comando. Inténtalo de nuevo.')
 
+    from .info import register_info_commands
+    register_info_commands(bot)
     return bot
 
 

@@ -100,6 +100,11 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         async with self.transaction() as db:
             await db.executescript('''
+                CREATE TABLE IF NOT EXISTS info_config (
+                    guild INTEGER NOT NULL, section TEXT NOT NULL, data TEXT NOT NULL,
+                    revision INTEGER NOT NULL, PRIMARY KEY(guild,section));
+                CREATE TABLE IF NOT EXISTS info_panels (
+                    guild INTEGER PRIMARY KEY, channel INTEGER NOT NULL, message INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS alliances (
                     guild INTEGER PRIMARY KEY, names TEXT NOT NULL, revision INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS guild_settings (
@@ -134,6 +139,29 @@ class Store:
                                      ('finished', 'INTEGER NOT NULL DEFAULT 0')]:
                 if name not in columns:
                     await db.execute(f'ALTER TABLE wars ADD COLUMN {name} {definition}')
+
+    async def info_section(self, guild, section):
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT data,revision FROM info_config WHERE guild=? AND section=?', (guild, section))).fetchone()
+            return {'data': json.loads(row['data']), 'revision': row['revision']} if row else {'data': None, 'revision': 0}
+
+    async def save_info_section(self, guild, section, data, revision):
+        from .info_domain import validate_section
+        validate_section(section, data)
+        async with self.transaction() as db:
+            row = await (await db.execute('SELECT revision FROM info_config WHERE guild=? AND section=?', (guild, section))).fetchone()
+            if (row['revision'] if row else 0) != revision:
+                raise ValueError('Otro administrador cambió esta configuración. Abre el comando de nuevo.')
+            await db.execute('INSERT INTO info_config VALUES (?,?,?,?) ON CONFLICT(guild,section) DO UPDATE SET data=excluded.data,revision=excluded.revision',
+                             (guild, section, json.dumps(data), revision + 1))
+
+    async def info_panels(self):
+        async with self.transaction() as db:
+            return [dict(r) for r in await (await db.execute('SELECT * FROM info_panels')).fetchall()]
+
+    async def bind_info(self, guild, channel, message):
+        async with self.transaction() as db:
+            await db.execute('INSERT INTO info_panels VALUES (?,?,?) ON CONFLICT(guild) DO UPDATE SET channel=excluded.channel,message=excluded.message', (guild, channel, message))
 
     async def alliance(self, guild):
         async with self.transaction() as db:
