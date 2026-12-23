@@ -1,6 +1,9 @@
 import asyncio
 import logging
 import os
+import time
+
+import aiohttp
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import defaultdict
@@ -950,4 +953,14 @@ def main():
     token = os.getenv('DISCORD_TOKEN')
     if not token:
         raise SystemExit('Falta DISCORD_TOKEN en el archivo .env local. No lo compartas ni lo subas a GitHub.')
-    build_bot(os.getenv('DATABASE_PATH', 'data/machiavelli.db')).run(token)
+    database = os.getenv('DATABASE_PATH', 'data/machiavelli.db')
+    for attempt in range(6):
+        try:
+            build_bot(database).run(token)
+            return
+        except (discord.DiscordServerError, aiohttp.ClientError, asyncio.TimeoutError):
+            if attempt == 5:
+                raise
+            delay = min(5 * (2 ** attempt), 30)
+            log.warning('Discord no está disponible al iniciar; reintento en %s segundos.', delay)
+            time.sleep(delay)
