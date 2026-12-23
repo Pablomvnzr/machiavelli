@@ -926,7 +926,7 @@ def build_bot(database='data/machiavelli.db'):
 
     @bot.listen('on_interaction')
     async def trace_admin_interaction(interaction):
-        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally', 'info', 'horarios', 'boss', 'guerra', 'rolnode'):
+        if interaction.type == discord.InteractionType.application_command and interaction.data.get('name') in ('m', 'nw', 'ally', 'info', 'horarios', 'boss', 'guerra', 'rolnode', 'ausencias'):
             log.warning('Comando administrativo recibido: comando=%s servidor=%s administrador=%s',
                         interaction.data['name'], interaction.guild_id, interaction.permissions.administrator)
 
@@ -945,6 +945,8 @@ def build_bot(database='data/machiavelli.db'):
     register_info_commands(bot)
     from .participation import register_participation_commands
     register_participation_commands(bot)
+    from .absences import register_absence_commands
+    register_absence_commands(bot)
     return bot
 
 

@@ -133,7 +133,7 @@ def test_global_command_sync_and_legacy_cleanup(tmp_path, monkeypatch):
         assert bot.tree.sync.call_args_list[0].kwargs == {}
         assert bot.tree.sync.call_args_list[1].kwargs['guild'].id == 123
         assert bot.tree.get_commands(guild=discord.Object(id=123)) == []
-        assert {c.name for c in bot.tree.get_commands()} == {'registro', 'nw', 'm', 'ally', 'info', 'horarios', 'boss', 'guerra', 'rolnode', 'ayuda'}
+        assert {c.name for c in bot.tree.get_commands()} == {'registro', 'nw', 'm', 'ally', 'info', 'horarios', 'boss', 'guerra', 'rolnode', 'ayuda', 'ausencia', 'ausencias'}
         await bot.close()
     run(scenario())
 

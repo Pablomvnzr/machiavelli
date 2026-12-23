@@ -368,10 +368,12 @@ def register_participation_commands(bot):
             '**Para participar:** pulsa Participar en el anuncio, elige rol y confirma. '
             'Si no hay cupo, quedas en espera. Puedes cambiar rol/clase o pulsar No participar antes del cierre.\n'
             '**/registro:** elegir, cambiar o quitar tu clase main opcional. No necesitas registrarte para participar.\n'
+            '**/ausencia:** avisar cuántos días estarás fuera (0 para cancelar).\n'
             '**Cierre:** 30 minutos antes del inicio. **Ver lista** muestra a los inscritos.\n'
             'Si el servidor configura un rol temporal, lo reciben los confirmados y hay avisos 15 minutos antes y al inicio.'))
         if is_admin(interaction):
             embed.add_field(name='Configuración del servidor',inline=False,value=(
+                '**/ausencias:** consultar ausencias vigentes y fechas de regreso.\n'
                 '**/m setup:** canal de anuncios y rol CALLER.\n**/rolnode:** rol temporal y recordatorios.\n'
                 '**/info:** introducción y panel informativo.\n**/ally:** alianza informativa.\n'
                 '**/guerra:** gremios enemigos y duración.\n**/horarios:** días y hora común de Node War/asedio.\n'

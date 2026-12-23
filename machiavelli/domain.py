@@ -144,6 +144,11 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         async with self.transaction() as db:
             await db.executescript('''
+                CREATE TABLE IF NOT EXISTS absences (
+                    guild INTEGER NOT NULL, user INTEGER NOT NULL,
+                    starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
+                    days INTEGER NOT NULL, revision INTEGER NOT NULL,
+                    PRIMARY KEY(guild,user));
                 CREATE TABLE IF NOT EXISTS participation_config (
                     guild INTEGER PRIMARY KEY, role INTEGER, revision INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS participation_roles (

@@ -59,6 +59,15 @@ Los plazos se revisan cada 10 segundos, sujetos a disponibilidad de Discord y l�
 
 Los borradores y anuncios sin hora de inicio no reciben roles ni avisos: se debe definir la fecha con `/nw editar`. Los roles temporales no requieren Presence, Server Members ni Message Content: las operaciones consultan a cada miembro por ID.
 
+## Ausencias
+
+- Cualquier integrante puede ejecutar **`/ausencia`** sin registro previo. El bot pregunta cuántos días estará fuera: por ejemplo, **21 días = 3 semanas**. Admite entre 1 y 365 días desde ese momento, calculados como días de calendario en Chile. La respuesta es privada.
+- Volver a usar `/ausencia` actualiza la duración **desde ahora**. Escribir **0** cancela el aviso si el integrante regresa antes. Solo puede gestionar su propia ausencia en ese servidor; los formularios antiguos no sobrescriben cambios posteriores.
+- Los usuarios con permiso **Administrador** pueden ejecutar **`/ausencias`**. La lista privada muestra menciones de los miembros (sin notificar), duración anunciada, fecha de inicio, regreso previsto y tiempo restante. Tiene páginas de diez integrantes y botón para actualizar.
+- Solo aparecen ausencias vigentes; al cumplirse la fecha desaparecen de la consulta automáticamente, incluso después de reiniciar el bot. La información persiste en SQLite y se mantiene separada por servidor.
+
+Las ausencias son avisos para que los administradores conozcan la situación de cada integrante. No expulsan, bloquean inscripciones ni cancelan participaciones ya guardadas. Si alguien ya estaba inscrito y no asistirá, debe retirarse con **No participar** antes del cierre.
+
 ## Flujo de los integrantes
 
 1. Puedes inscribirte directamente con **Participar**, sin registro previo ni nombre de Familia.
